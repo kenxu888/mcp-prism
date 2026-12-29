@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>MCP Prism · 配置工作台</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <div class="aurora" aria-hidden="true">
+    <i></i><i></i><i></i><i></i>
+    <svg viewBox="0 0 1600 1000" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="spectrum" x2="0.94" y2=".6">
+          <stop stop-color="#95baff" stop-opacity="0"/>
+          <stop offset=".28" stop-color="#fff" stop-opacity=".9"/>
+          <stop offset=".5" stop-color="#52ece8" stop-opacity=".55"/>
+          <stop offset=".76" stop-color="#9886ff" stop-opacity=".5"/>
+          <stop offset="1" stop-color="#ffa1e7" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <g fill="url(#spectrum)">
+        <path d="M-50 460 Q365 -240 990 265 Q432 -143 -50 655Z"/>
+        <path d="M618 1070 C1210 708 1145 143 1700 -40 C1160 210 1350 860 618 1070Z"/>
+        <path d="M-60 550 Q340 1270 1160 654 Q150 1390 -60 550Z"/>
+      </g>
+      <g fill="none" stroke="url(#spectrum)" stroke-width="3">
+        <path d="M-50 440 Q365 -250 990 265"/>
+        <path d="M605 1065 C1220 704 1110 140 1690 -43"/>
+        <path d="M-60 565 Q360 1300 1160 654"/>
+      </g>
+    </svg>
+  </div>
+  <div id="app"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <noscript>MCP Prism 需要 JavaScript 才能在浏览器本地运行。 Enable JavaScript to run MCP Prism locally.</noscript>
+</body>
+</html>
