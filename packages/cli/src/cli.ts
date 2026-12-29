@@ -9,7 +9,7 @@ import { createIO, type CliIO } from "./io.js";
 import { runUi } from "./ui.js";
 
 export type { CliIO } from "./io.js";
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = "0.2.0";
 
 function json(value: unknown): string {
   return JSON.stringify(value, null, 2) + "\n";

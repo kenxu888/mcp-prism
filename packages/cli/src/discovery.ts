@@ -1,12 +1,28 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import type { ClientFormat, McpFileInput } from "@mcp-prism/core";
+import { parseJsonc, parseToml, type ClientFormat, type McpFileInput } from "@mcp-prism/core";
 
 const names = new Set([
-  "mcp.json", "mcp.jsonc", ".mcp.json", "claude_desktop_config.json",
-  "mcp_config.json", "cline_mcp_settings.json", "config.toml"
+  "mcp.json", "mcp.jsonc", ".mcp.json", ".mcp.jsonc", "claude_desktop_config.json",
+  "mcp_config.json", "cline_mcp_settings.json", "opencode.json", "opencode.jsonc",
+  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml", "config.toml", "settings.json", "settings.jsonc"
 ]);
+const settingsKeys = ["mcpServers", "context_servers", "servers"];
 const skip = new Set([".git", "node_modules", "dist", "coverage"]);
+
+function matchesConfig(name: string, content: string): boolean {
+  if (name === "config.toml") {
+    return content.includes("mcp_servers") && Object.hasOwn(parseToml(content).data, "mcp_servers");
+  }
+  if (name !== "settings.json" && name !== "settings.jsonc") return true;
+  const { data, diagnostics, lineMap } = parseJsonc(content);
+  // A syntax error can leave only the root key's location available for auditing.
+  if (diagnostics.some(d => d.severity === "error")) return settingsKeys.some(key => lineMap.has(key));
+  return settingsKeys.some(key => {
+    const value = data[key];
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  });
+}
 
 interface DiscoveryOptions {
   cwd: string;
@@ -25,11 +41,11 @@ export async function discoverFiles(paths: readonly string[], options: Discovery
     files.set(key, file);
   }
 
-  async function load(file: string, checkToml = false): Promise<boolean> {
+  async function load(file: string, discoveredName?: string): Promise<boolean> {
     const key = process.platform === "win32" ? file.toLowerCase() : file;
     if (files.has(key)) return true;
     const content = await readFile(file, "utf8");
-    if (checkToml && !content.includes("mcp_servers")) return false;
+    if (discoveredName && !matchesConfig(discoveredName, content)) return false;
     add(key, relative(cwd, file).split(sep).join("/"), content);
     return true;
   }
@@ -45,7 +61,7 @@ export async function discoverFiles(paths: readonly string[], options: Discovery
       if (entry.isDirectory() && depth < 6 && !skip.has(name)) {
         if (await walk(file, depth + 1)) found = true;
       } else if (entry.isFile() && names.has(name)) {
-        if (await load(file, name === "config.toml")) found = true;
+        if (await load(file, name)) found = true;
       }
     }
     return found;

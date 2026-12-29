@@ -10,8 +10,9 @@ const command_js_1 = __load("core/command.js");
 const graph_js_1 = __load("core/graph.js");
 const normalize_js_1 = __load("core/normalize.js");
 const rules_js_1 = __load("core/rules.js");
+const schema_js_1 = __load("core/schema.js");
 const security_js_1 = __load("core/security.js");
-exports.CORE_VERSION = "0.1.0";
+exports.CORE_VERSION = "0.2.0";
 const definitions = new Map(rules_js_1.RULE_CATALOG.map(rule => [rule.ruleId, rule]));
 const categories = ["security", "compatibility", "reliability", "conflicts", "hygiene"];
 function compare(a = "", b = "") {
@@ -63,6 +64,13 @@ function endpointIssue(value) {
         return "MP-REL-003";
     }
 }
+function rootFix(client = "claude-desktop") {
+    const { rootKey, syntax } = (0, normalize_js_1.clientInfo)(client);
+    return syntax === "toml" ? "[" + rootKey + "]" : JSON.stringify({ [rootKey]: {} });
+}
+function disableFix(client) {
+    return client === "codex-cli" ? "enabled = false" : JSON.stringify((0, schema_js_1.enabledFields)(client, false));
+}
 function audit(workspace, options) {
     const ignored = new Set(options.ignoreRules);
     const platform = options.targetPlatform ?? "auto";
@@ -79,50 +87,61 @@ function audit(workspace, options) {
     for (const file of workspace.files) {
         const expected = (0, normalize_js_1.clientInfo)(file.format).rootKey;
         if (file.rootKey && file.rootKey !== expected) {
-            emit("MP-COMPAT-003", { file: file.path, line: file.rootLine ?? 1 }, file.format === "codex-cli" ? "[mcp_servers]" : JSON.stringify({ [expected]: {} }), undefined, file.format);
+            emit("MP-COMPAT-003", { file: file.path, line: file.rootLine ?? 1 }, rootFix(file.format), undefined, file.format);
         }
     }
     for (const d of workspace.diagnostics) {
         if (d.severity !== "error")
             continue;
         const client = workspace.files.find(f => f.path === d.file)?.format;
-        emit("MP-REL-005", d, client === "codex-cli" ? "[mcp_servers]" :
-            JSON.stringify({ [client === "vscode" ? "servers" : "mcpServers"]: {} }), undefined, client);
+        emit("MP-REL-005", d, rootFix(client), undefined, client);
     }
     for (const s of workspace.servers) {
         const codex = s.client === "codex-cli";
         const loc = s.locations ?? {};
         const field = (key, value) => codex ? key + " = " + JSON.stringify(value) : JSON.stringify({ [key]: value });
+        const customCommand = s.client === "opencode" || s.client === "zed";
         const launch = (command, args) => codex
-            ? field("command", command) + "\n" + field("args", args) : JSON.stringify({ command, args });
+            ? field("command", command) + "\n" + field("args", args)
+            : JSON.stringify(customCommand ? (0, schema_js_1.commandFields)(s.client, command, args) : { command, args });
+        const argsFix = (args) => s.command && customCommand
+            ? launch((0, security_js_1.sanitizeUrl)(s.command), args) : field("args", args);
         const at = (id, key, fix) => emit(id, loc[key] ?? s, fix, s);
+        const commandKey = loc["command.path"] ? "command.path" : loc["command.0"] ? "command.0" : "command";
         const urlKey = s.urlFieldUsed ?? "url";
-        const targetUrlKey = s.client === "windsurf" ? "serverUrl" : "url";
-        const urlFix = field(targetUrlKey, "https://example.org/mcp");
-        const disabled = codex ? field("enabled", false) : field("disabled", true);
+        const targetUrlKey = (0, schema_js_1.endpointField)(s.client, s.transport);
+        const urlFix = field(targetUrlKey, s.transport === "sse" ? "https://example.org/sse" : "https://example.org/mcp");
+        const disabled = disableFix(s.client);
         const argsAt = (fn) => loc["args." + s.args.findIndex(fn)] ?? loc.args ?? s;
         for (const e of s.env) {
             if (e.hasValue && (!e.isSensitiveKey || !(0, security_js_1.isPlain)(e.value)))
                 continue;
-            const variable = "$" + (s.client === "vscode" ? "{env:" : "{") + e.key + "}";
-            const fix = codex ? field("env_vars", [e.key]) : field("env", { [e.key]: variable });
+            const env = { [e.key]: (0, security_js_1.variableReference)(e.key, s.client) };
+            const fix = codex ? field("env_vars", [e.key]) : s.client === "zed" ? field("command", { env })
+                : field(s.client === "opencode" ? "environment" : "env", env);
             emit(e.hasValue ? "MP-SEC-001" : "MP-HYG-002", e, fix, s);
         }
         for (const h of s.headers) {
             if (h.isSensitiveHeader && (0, security_js_1.isPlain)(h.value)) {
                 emit("MP-SEC-002", h, codex ? field("env_http_headers." + JSON.stringify(h.key), "MCP_HEADER")
-                    : field("headers", { [h.key]: "$" + "{env:MCP_HEADER}" }), s);
+                    : field("headers", { [h.key]: (0, security_js_1.variableReference)("MCP_HEADER", s.client) }), s);
             }
         }
         if (s.autoApprove.includes("*")) {
-            const key = loc.alwaysAllow ? "alwaysAllow" : "autoApprove";
-            at("MP-SEC-003", key, field(key, []));
+            if (s.client === "gemini-cli" && loc.trust)
+                at("MP-SEC-003", "trust", field("trust", false));
+            else {
+                const key = loc.alwaysAllow ? "alwaysAllow" : "autoApprove";
+                at("MP-SEC-003", key, field(key, []));
+            }
         }
         if ((0, security_js_1.hasRootScope)(s)) {
-            emit("MP-SEC-004", argsAt(security_js_1.rootArgument), field("args", ["./workspace"]), s);
+            const args = customCommand ? s.args.map(arg => (0, security_js_1.rootArgument)(arg)
+                ? arg.replace(/^(--[\w-]+=)?.*$/, "$1./workspace") : (0, security_js_1.sanitizeUrl)(arg)) : ["./workspace"];
+            emit("MP-SEC-004", argsAt(security_js_1.rootArgument), argsFix(args), s);
         }
         if ((0, security_js_1.hasPrivilegedArgs)(s.args)) {
-            emit("MP-SEC-005", argsAt(a => (0, security_js_1.hasPrivilegedArgs)([a])), field("args", ["run", "--rm", "-i", "image:1.0"]), s);
+            emit("MP-SEC-005", argsAt(a => (0, security_js_1.hasPrivilegedArgs)([a])), argsFix(["run", "--rm", "-i", "image:1.0"]), s);
         }
         if (s.url) {
             if ((0, security_js_1.sanitizeUrl)(s.url) !== s.url)
@@ -132,16 +151,17 @@ function audit(workspace, options) {
                 at(issue, urlKey, urlFix);
         }
         if (s.capabilities.includes("shell"))
-            at("MP-SEC-008", "command", disabled);
+            at("MP-SEC-008", commandKey, disabled);
         if (platform !== "posix" && (0, command_js_1.needsWrapper)(s.command)) {
-            at("MP-COMPAT-001", "command", launch("cmd", ["/c", s.command, ...s.args.map(security_js_1.sanitizeUrl)]));
+            at("MP-COMPAT-001", commandKey, launch("cmd", ["/c", s.command, ...s.args.map(security_js_1.sanitizeUrl)]));
         }
         if (platform !== "windows" && s.usesWindowsCmdWrapper) {
             const inner = (0, command_js_1.unwrap)(s.command, s.args);
-            at("MP-COMPAT-002", "command", launch(inner.command, inner.args.map(security_js_1.sanitizeUrl)));
+            at("MP-COMPAT-002", commandKey, launch((0, security_js_1.sanitizeUrl)(inner.command), inner.args.map(security_js_1.sanitizeUrl)));
         }
-        if (s.urlFieldUsed && urlKey !== targetUrlKey)
+        if (s.urlFieldUsed && urlKey !== targetUrlKey && !(s.client === "cherry-studio" && urlKey === "url")) {
             at("MP-COMPAT-004", urlKey, urlFix);
+        }
         const remote = s.transport === "http" || s.transport === "sse";
         if (remote && s.client === "claude-desktop")
             at("MP-COMPAT-005", urlKey, launch("stdio-bridge", ["https://example.org/mcp"]));
@@ -149,17 +169,17 @@ function audit(workspace, options) {
         if (pkg?.isUnpinned) {
             const sep = pkg.manager === "docker" ? ":" : pkg.manager === "uvx" ? "==" : "@";
             const pinned = (0, security_js_1.sanitizeUrl)(pkg.name) + sep + "1.0.0";
-            emit("MP-REL-001", argsAt(arg => arg.includes(pkg.raw)), field("args", s.args.map(arg => (0, security_js_1.sanitizeUrl)(arg.replace(pkg.raw, () => pinned)))), s);
+            emit("MP-REL-001", argsAt(arg => arg.includes(pkg.raw)), argsFix(s.args.map(arg => (0, security_js_1.sanitizeUrl)(arg.replace(pkg.raw, () => pinned)))), s);
         }
         if (remote ? !s.url?.trim() || !!s.command : !s.command?.trim() || !!s.url) {
-            at("MP-REL-002", remote ? urlKey : "command", remote ? urlFix : launch("node", ["server.js"]));
+            at("MP-REL-002", remote ? urlKey : commandKey, remote ? urlFix : launch("node", ["server.js"]));
         }
         const timeoutKey = ["tool_timeout_sec", "timeout", "timeoutSec", "startup_timeout_sec"].find(k => loc[k]);
         if (timeoutKey && (!Number.isFinite(s.timeoutSec) || s.timeoutSec <= 0)) {
             at("MP-REL-004", timeoutKey, field(timeoutKey, 60));
         }
         if (!s.enabled)
-            at("MP-HYG-001", loc.disabled ? "disabled" : "enabled", disabled);
+            at("MP-HYG-001", loc.isActive ? "isActive" : loc.disabled ? "disabled" : "enabled", disabled);
     }
     const byId = new Map(workspace.servers.map(s => [s.id, s]));
     for (const conflict of workspace.serverConflicts) {
@@ -173,7 +193,7 @@ function audit(workspace, options) {
     for (const overlap of workspace.capabilityOverlaps) {
         for (const id of overlap.serverIds) {
             const s = byId.get(id);
-            emit("MP-CONF-002", s, s.client === "codex-cli" ? "enabled = false" : '{"disabled":true}', s);
+            emit("MP-CONF-002", s, disableFix(s.client), s);
         }
     }
     return result.sort(order);
@@ -305,6 +325,7 @@ exports.convertMcpConfigs = convertMcpConfigs;
 exports.mergeMcpConfigs = mergeMcpConfigs;
 const command_js_1 = __load("core/command.js");
 const normalize_js_1 = __load("core/normalize.js");
+const schema_js_1 = __load("core/schema.js");
 const security_js_1 = __load("core/security.js");
 function tomlString(value) {
     return JSON.stringify(value).replace(/\x7f/g, "\\u007f");
@@ -342,10 +363,6 @@ function serializeToml(servers) {
 function envName(key) {
     return key.replace(/\W/g, "_").replace(/^(?=\d)/, "_").toUpperCase() || "MCP_VALUE";
 }
-function variableReference(key, target) {
-    const prefix = target === "vscode" || target === "cursor" ? "{env:" : "{";
-    return "$" + prefix + key + "}";
-}
 function sameServer(a, b) {
     const pairs = (entries) => entries.map(e => [e.key, e.value]).sort();
     const canonical = (s) => [
@@ -354,7 +371,7 @@ function sameServer(a, b) {
     ];
     return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
-function launchFields(s, options) {
+function launchFields(s, target, options, env, interpolate) {
     let { command, args } = s;
     if (options.platform === "posix") {
         ({ command, args } = (0, command_js_1.unwrap)(command, args));
@@ -363,13 +380,13 @@ function launchFields(s, options) {
         args = ["/c", command, ...args];
         command = "cmd";
     }
-    const fields = {};
-    if (command !== undefined)
-        fields.command = command;
-    if (args.length)
-        fields.args = args;
+    const fields = command !== undefined
+        ? (0, schema_js_1.commandFields)(target, interpolate(command), args.map(interpolate), env)
+        : {};
+    if (command === undefined)
+        setPairs(fields, target === "opencode" ? "environment" : "env", env);
     if (s.cwd !== undefined)
-        fields.cwd = s.cwd;
+        fields.cwd = interpolate(s.cwd);
     return fields;
 }
 function setPairs(fields, key, entries) {
@@ -413,7 +430,7 @@ function convertMcpWorkspace(workspace, target, options = {}) {
     }
     function substitute(key) {
         if (!vscode)
-            return variableReference(key, target);
+            return (0, security_js_1.variableReference)(key, target);
         const base = "mcp_" + key.replace(/\W/g, "_");
         let id = base;
         for (let i = 2; inputs.has(id); i++)
@@ -426,27 +443,42 @@ function convertMcpWorkspace(workspace, target, options = {}) {
         function note(message, messageZh, severity = "warning") {
             notes.push({ server: s.name, severity, message, messageZh });
         }
+        function interpolate(value) {
+            return target === "opencode" || s.client === "opencode" ? (0, security_js_1.adaptBracedReferences)(value, target) : value;
+        }
         function adaptReference(value) {
-            if (s.client === target || (vscode && value.includes("{input:")))
+            if ((s.client === target && target !== "opencode") || (vscode && value.includes("{input:")))
                 return value;
             const name = (0, security_js_1.singleVariable)(value);
             if (!name)
-                return value;
+                return (0, security_js_1.adaptBracedReferences)(value, target);
             const prefix = value.startsWith(security_js_1.authScheme + " ") ? security_js_1.authScheme + " " : "";
-            return prefix + variableReference(name, target);
+            return prefix + (0, security_js_1.variableReference)(name, target);
         }
         const remote = s.transport === "http" || s.transport === "sse";
         const fields = {};
-        if (vscode || target === "claude-code" || (remote && (target === "cursor" || target === "cline"))) {
+        if (target === "opencode") {
+            fields.type = remote ? "remote" : "local";
+        }
+        else if (target === "zed") {
+            fields.source = "custom";
+        }
+        else if (target === "cherry-studio") {
+            fields.type = s.transport === "http" ? "streamableHttp" : remote ? "sse" : "stdio";
+        }
+        else if (vscode || target === "claude-code" || (remote && (target === "cursor" || target === "cline"))) {
             if (s.transport !== "unknown")
                 fields.type = s.transport;
         }
-        Object.assign(fields, launchFields(s, options));
         if (s.url !== undefined) {
             const url = options.redactSecrets ? (0, security_js_1.sanitizeUrl)(s.url) : s.url;
             if (url !== s.url)
                 note("Replace masked URL fields before use.", "使用前请替换网址中已遮盖的字段。");
-            fields[target === "windsurf" ? "serverUrl" : "url"] = url;
+            fields[(0, schema_js_1.endpointField)(target, s.transport)] = interpolate(url);
+            const inferred = target === "opencode" || (!fields.type && target !== "gemini-cli");
+            if (remote && inferred && (0, schema_js_1.inferRemoteTransport)(url) !== s.transport && !(codex && s.transport === "sse")) {
+                note("The target infers transport from the URL. Verify the endpoint's HTTP or SSE support.", "目标格式根据网址推断传输方式，请核实端点支持的 HTTP 或 SSE 协议。");
+            }
         }
         if (remote && target === "claude-desktop") {
             note("Claude Desktop may require a stdio bridge for remote servers.", "Claude 桌面版连接远程服务器可能需要 stdio 桥接。");
@@ -454,29 +486,32 @@ function convertMcpWorkspace(workspace, target, options = {}) {
         if (codex && s.transport === "sse") {
             note("Codex expects streamable HTTP. Verify the endpoint.", "Codex 需要流式 HTTP，请检查端点。");
         }
-        if (!s.enabled) {
-            if (codex)
-                fields.enabled = false;
-            else {
-                fields.disabled = true;
-                if (target !== "cline" && target !== "windsurf" && target !== "cursor") {
-                    note("Verify the disabled state in the target client.", "请在目标客户端核实禁用状态。");
-                }
-            }
+        Object.assign(fields, (0, schema_js_1.enabledFields)(target, s.enabled));
+        if (!s.enabled && (vscode || target === "claude-desktop" || target === "claude-code" || target === "gemini-cli")) {
+            note("Verify the disabled state in the target client.", "请在目标客户端核实禁用状态。");
         }
         if (s.autoApprove.length) {
-            if (target === "cline")
+            if (target === "cline" || target === "roo-code")
                 fields.alwaysAllow = s.autoApprove;
-            else if (target === "windsurf")
+            else if (target === "windsurf" || target === "kiro")
                 fields.autoApprove = s.autoApprove;
+            else if (target === "gemini-cli") {
+                if (s.autoApprove.includes("*"))
+                    fields.trust = true;
+                else
+                    note("Gemini trust cannot express a partial allowlist. Review tool approvals separately.", "Gemini 的 trust 无法表达部分放行列表，请单独检查工具审批。");
+            }
             else
                 note("Configure tool approvals separately in this client.", "请在该客户端单独配置工具审批。");
         }
+        else if (target === "gemini-cli" && s.client === target && s.locations?.trust)
+            fields.trust = false;
         if (s.timeoutSec !== undefined && Number.isFinite(s.timeoutSec)) {
             if (codex)
                 fields.tool_timeout_sec = s.timeoutSec;
-            else if (target === "cline" || target === "windsurf")
+            else if (["cline", "windsurf", "gemini-cli", "opencode", "roo-code", "cherry-studio"].includes(target)) {
                 fields.timeout = s.timeoutSec;
+            }
             else
                 note("This client may need a separate timeout setting.", "该客户端可能需要单独配置超时。", "info");
         }
@@ -496,13 +531,13 @@ function convertMcpWorkspace(workspace, target, options = {}) {
             if (redact)
                 replaced = true;
             const reference = (0, security_js_1.singleVariable)(e.value ?? "");
-            if (codex && (redact || !e.hasValue || reference)) {
+            if (codex && (redact || !e.hasValue || reference === e.key)) {
                 envVars.add(e.key);
-                if (reference && reference !== e.key) {
-                    note("Set the forwarded variable under the server's environment key.", "请按服务器使用的环境变量名设置转发值。");
-                }
             }
             else {
+                if (codex && e.usesInterpolation) {
+                    note("Codex forwards only matching variable names. Resolve the retained environment expression before launching.", "Codex 仅支持同名变量转发，请在启动前解析保留的环境变量表达式。");
+                }
                 env[e.key] = redact ? substitute(e.key) : adaptReference(e.value ?? "");
                 envVars.delete(e.key);
             }
@@ -511,13 +546,13 @@ function convertMcpWorkspace(workspace, target, options = {}) {
             fields.env_vars = [...envVars];
         if (!codex)
             for (const key of envVars)
-                env[key] = variableReference(key, target);
-        setPairs(fields, "env", env);
+                env[key] = (0, security_js_1.variableReference)(key, target);
+        Object.assign(fields, launchFields(s, target, options, env, interpolate));
         if (s.bearerTokenEnvVar) {
             if (codex)
                 fields[security_js_1.authEnvField] = s.bearerTokenEnvVar;
             else
-                headers[security_js_1.authHeader] = security_js_1.authScheme + " " + variableReference(s.bearerTokenEnvVar, target);
+                headers[security_js_1.authHeader] = security_js_1.authScheme + " " + (0, security_js_1.variableReference)(s.bearerTokenEnvVar, target);
         }
         for (const h of s.headers) {
             const redact = options.redactSecrets && h.isSensitiveHeader && (0, security_js_1.isPlain)(h.value);
@@ -540,7 +575,7 @@ function convertMcpWorkspace(workspace, target, options = {}) {
             setPairs(fields, "env_http_headers", envHeaders);
         else
             for (const [key, variable] of Object.entries(envHeaders))
-                headers[key] = variableReference(variable, target);
+                headers[key] = (0, security_js_1.variableReference)(variable, target);
         setPairs(fields, codex ? "http_headers" : "headers", headers);
         if (replaced)
             note("Supply the referenced values at runtime.", "请在运行时提供引用的值。", "info");
@@ -1068,6 +1103,7 @@ exports.normalizeMcpWorkspace = normalizeMcpWorkspace;
 const command_js_1 = __load("core/command.js");
 const jsonc_parser_js_1 = __load("core/jsonc-parser.js");
 const parser_js_1 = __load("core/parser.js");
+const schema_js_1 = __load("core/schema.js");
 const security_js_1 = __load("core/security.js");
 const toml_parser_js_1 = __load("core/toml-parser.js");
 exports.CLIENT_FORMATS = [
@@ -1077,15 +1113,42 @@ exports.CLIENT_FORMATS = [
     { id: "cursor", label: "Cursor", labelZh: "Cursor", syntax: "json", defaultPath: ".cursor/mcp.json", rootKey: "mcpServers" },
     { id: "vscode", label: "VS Code", labelZh: "VS Code", syntax: "json", defaultPath: ".vscode/mcp.json", rootKey: "servers" },
     { id: "windsurf", label: "Windsurf", labelZh: "Windsurf", syntax: "json", defaultPath: "~/.codeium/windsurf/mcp_config.json", rootKey: "mcpServers" },
-    { id: "cline", label: "Cline", labelZh: "Cline", syntax: "json", defaultPath: "cline_mcp_settings.json", rootKey: "mcpServers" }
+    { id: "cline", label: "Cline", labelZh: "Cline", syntax: "json", defaultPath: "cline_mcp_settings.json", rootKey: "mcpServers" },
+    { id: "antigravity", label: "Antigravity", labelZh: "Antigravity", syntax: "json", defaultPath: "~/.gemini/antigravity/mcp_config.json", rootKey: "mcpServers" },
+    { id: "gemini-cli", label: "Gemini CLI", labelZh: "Gemini 命令行", syntax: "json", defaultPath: "~/.gemini/settings.json", rootKey: "mcpServers" },
+    { id: "opencode", label: "OpenCode", labelZh: "OpenCode", syntax: "json", defaultPath: "opencode.json", rootKey: "mcp" },
+    { id: "zed", label: "Zed", labelZh: "Zed", syntax: "json", defaultPath: ".zed/settings.json", rootKey: "context_servers" },
+    { id: "roo-code", label: "Roo Code", labelZh: "Roo Code", syntax: "json", defaultPath: ".roo/mcp.json", rootKey: "mcpServers" },
+    { id: "trae", label: "Trae", labelZh: "Trae", syntax: "json", defaultPath: ".trae/mcp.json", rootKey: "mcpServers" },
+    { id: "kiro", label: "Kiro", labelZh: "Kiro", syntax: "json", defaultPath: ".kiro/settings/mcp.json", rootKey: "mcpServers" },
+    { id: "cherry-studio", label: "Cherry Studio", labelZh: "Cherry Studio", syntax: "json", defaultPath: "cherry_studio_mcp.json", rootKey: "mcpServers" }
 ];
 function clientInfo(format) {
     return exports.CLIENT_FORMATS.find(c => c.id === format);
 }
-function detectClientFormat(path, parsed, syntax) {
-    const file = path.toLowerCase().replaceAll("\\", "/");
-    if (syntax === "toml" || file.endsWith(".toml"))
-        return "codex-cli";
+const configPaths = exports.CLIENT_FORMATS.map(({ id, defaultPath }) => ({
+    id, suffix: "/" + defaultPath.replace(/^~\//, "")
+}));
+const namedExports = new Map([
+    ...exports.CLIENT_FORMATS.map(({ id }) => [id + ".json", id]),
+    ["gemini.json", "gemini-cli"], ["cherry.json", "cherry-studio"],
+    ["zed-settings.json", "zed"], ["roo_mcp_settings.json", "roo-code"]
+]);
+function clientKeyword(file) {
+    if (file.includes("antigravity"))
+        return "antigravity";
+    if (file.includes("gemini"))
+        return "gemini-cli";
+    if (/(^|[^a-z0-9])zed([^a-z0-9]|$)/.test(file))
+        return "zed";
+    if (file.includes(".roo/") || file.includes("roo_mcp") || file.includes("roo-code"))
+        return "roo-code";
+    if (file.includes("trae"))
+        return "trae";
+    if (file.includes("kiro"))
+        return "kiro";
+    if (file.includes("cherry"))
+        return "cherry-studio";
     if (file.includes("cline"))
         return "cline";
     if (file.includes("windsurf") || file.includes(".codeium"))
@@ -1096,14 +1159,34 @@ function detectClientFormat(path, parsed, syntax) {
         return "vscode";
     if (file.includes("claude_desktop") || file.includes("claude-desktop"))
         return "claude-desktop";
-    if (/(^|\/)\.mcp\.jsonc?$/.test(file) || file.includes("claude"))
+    if (file.includes("claude"))
         return "claude-code";
+}
+function detectClientFormat(path, parsed, syntax) {
+    const file = "/" + path.toLowerCase().replaceAll("\\", "/").replace(/\.jsonc$/, ".json");
+    if (syntax === "toml" || file.endsWith(".toml"))
+        return "codex-cli";
+    const name = file.slice(file.lastIndexOf("/") + 1);
+    const explicit = configPaths.find(({ suffix }) => file.endsWith(suffix))?.id ?? namedExports.get(name);
+    if (explicit)
+        return explicit;
+    if ((0, parser_js_1.isRecord)(parsed.mcp))
+        return "opencode";
+    if ((0, parser_js_1.isRecord)(parsed.context_servers))
+        return "zed";
     if (Object.hasOwn(parsed, "servers"))
         return "vscode";
     if (Object.hasOwn(parsed, "mcp_servers"))
         return "codex-cli";
+    const hint = clientKeyword(name) ?? clientKeyword(file);
+    if (hint)
+        return hint;
     if ((0, parser_js_1.isRecord)(parsed.mcpServers)) {
         const entries = Object.values(parsed.mcpServers).filter(parser_js_1.isRecord);
+        if (entries.some(s => "isActive" in s || "baseUrl" in s))
+            return "cherry-studio";
+        if (entries.some(s => "httpUrl" in s || "trust" in s))
+            return "gemini-cli";
         if (entries.some(s => "serverUrl" in s))
             return "windsurf";
         if (entries.some(s => "alwaysAllow" in s || "autoApprove" in s))
@@ -1124,46 +1207,85 @@ function strings(value) {
 function entries(value) {
     return (0, parser_js_1.isRecord)(value) ? Object.entries(value) : [];
 }
-function transport(raw, url) {
+function connection(client, raw) {
     const type = string(raw.type ?? raw.transport)?.toLowerCase();
+    const preferred = (0, schema_js_1.endpointField)(client, type === "sse" ? "sse" : "http");
+    const keys = [preferred, "url", "serverUrl", "httpUrl", "baseUrl"];
+    const urlFieldUsed = keys.find(key => string(raw[key])?.trim()) ?? keys.find(key => Object.hasOwn(raw, key));
+    const url = urlFieldUsed && string(raw[urlFieldUsed]);
+    let transport;
     if (type === "http" || type === "streamable-http" || type === "streamablehttp")
-        return "http";
-    if (type === "sse" || type === "stdio")
-        return type;
-    if (url !== undefined)
-        return /\/sse\/?(?:[?#]|$)/i.test(url) ? "sse" : "http";
-    return raw.command !== undefined ? "stdio" : "unknown";
+        transport = "http";
+    else if (type === "sse" || type === "stdio")
+        transport = type;
+    else if (client === "opencode" && type === "local")
+        transport = "stdio";
+    else if (client === "gemini-cli" && urlFieldUsed === "url")
+        transport = "sse";
+    else if (urlFieldUsed === "httpUrl")
+        transport = "http";
+    else if (urlFieldUsed || (client === "opencode" && type === "remote"))
+        transport = (0, schema_js_1.inferRemoteTransport)(url ?? "");
+    else
+        transport = raw.command !== undefined ? "stdio" : "unknown";
+    return { transport, url, urlFieldUsed };
+}
+function readCommand(raw, locate) {
+    const vector = Array.isArray(raw.command) ? raw.command : undefined;
+    const nested = (0, parser_js_1.isRecord)(raw.command) ? raw.command : undefined;
+    if (vector?.length)
+        locate("command.0");
+    if (nested)
+        for (const key of Object.keys(nested))
+            locate("command." + key);
+    const command = string(vector ? vector[0] : nested ? nested.path : raw.command);
+    const argPath = vector ? "command" : Array.isArray(nested?.args) ? "command.args" : "args";
+    const rawArgs = argPath === "command.args" ? nested?.args : vector ?? raw.args;
+    const args = [];
+    if (Array.isArray(rawArgs)) {
+        for (let i = vector ? 1 : 0; i < rawArgs.length; i++) {
+            const arg = string(rawArgs[i]);
+            if (arg === undefined)
+                continue;
+            locate(argPath + "." + i, "args." + args.length);
+            args.push(arg);
+        }
+    }
+    const envPath = (0, parser_js_1.isRecord)(nested?.env) ? "command.env"
+        : !(0, parser_js_1.isRecord)(raw.env) && (0, parser_js_1.isRecord)(raw.environment) ? "environment" : "env";
+    const env = envPath === "command.env" ? nested?.env : raw[envPath];
+    return { command, args, envPath, env };
 }
 function normalizeServer(parsed, file, client, root, name, id, raw) {
     const base = root + "." + name;
     const line = parsed.lineMap.get(base) ?? 1;
     const locations = Object.create(null);
-    function locate(field) {
-        return locations[field] = { file, line: parsed.lineMap.get(base + "." + field) ?? line };
+    function locate(field, alias) {
+        const location = { file, line: parsed.lineMap.get(base + "." + field) ?? line };
+        locations[field] = location;
+        if (alias)
+            locations[alias] = location;
+        return location;
     }
     for (const field of Object.keys(raw))
         locate(field);
-    const command = string(raw.command);
-    const args = strings(raw.args);
-    args.forEach((_, i) => locate("args." + i));
+    const { command, args, envPath, env } = readCommand(raw, locate);
     const inner = (0, command_js_1.unwrap)(command, args);
-    const urlFieldUsed = "url" in raw ? "url" : "serverUrl" in raw ? "serverUrl" : undefined;
-    const url = urlFieldUsed && string(raw[urlFieldUsed]);
     const headerField = "http_headers" in raw ? "http_headers" : "headers";
     const timeout = raw.tool_timeout_sec ?? raw.timeout ?? raw.timeoutSec ?? raw.startup_timeout_sec;
     const server = {
         name, id, file, client, line, locations, command, args, cwd: string(raw.cwd),
-        transport: transport(raw, url), url, urlFieldUsed, usesWindowsCmdWrapper: inner.wrapped,
+        ...connection(client, raw), usesWindowsCmdWrapper: inner.wrapped,
         packageRef: (0, command_js_1.packageReference)(inner.command, inner.args),
-        enabled: raw.enabled !== false && raw.disabled !== true,
-        autoApprove: strings(raw.autoApprove ?? raw.alwaysAllow),
+        enabled: raw.enabled !== false && raw.disabled !== true && !(client === "cherry-studio" && raw.isActive === false),
+        autoApprove: client === "gemini-cli" && raw.trust === true ? ["*"] : strings(raw.autoApprove ?? raw.alwaysAllow),
         timeoutSec: typeof timeout === "number" ? timeout : undefined,
-        env: entries(raw.env).map(([key, item]) => {
+        env: entries(env).map(([key, item]) => {
             const value = typeof item === "number" || typeof item === "boolean" ? String(item) : string(item);
             const interpolatedVars = (0, security_js_1.variables)(value ?? "");
             return {
                 key, value, hasValue: !!value?.trim(), interpolatedVars, usesInterpolation: !!interpolatedVars.length,
-                isSensitiveKey: (0, security_js_1.isSensitiveEnvKey)(key), ...locate("env." + key)
+                isSensitiveKey: (0, security_js_1.isSensitiveEnvKey)(key), ...locate(envPath + "." + key, "env." + key)
             };
         }),
         envVars: strings(raw.env_vars ?? raw.envVars),
@@ -1228,7 +1350,7 @@ function normalizeMcpWorkspace(files) {
         workspace.diagnostics.push(...parsed.diagnostics);
         const syntax = toml ? "toml" : parsed.hasJsoncFeatures || /\.jsonc$/i.test(path) ? "jsonc" : "json";
         const client = format ?? detectClientFormat(path, parsed.data, syntax);
-        const rootKey = [clientInfo(client).rootKey, "mcpServers", "servers", "mcp_servers"]
+        const rootKey = [clientInfo(client).rootKey, "mcpServers", "servers", "mcp_servers", "mcp", "context_servers"]
             .find(key => Object.hasOwn(parsed.data, key));
         const root = rootKey && parsed.data[rootKey];
         const start = workspace.servers.length;
@@ -1359,7 +1481,7 @@ exports.RULE_CATALOG = [
     rule("MP-COMPAT-001", "compatibility", "warning", 6, 18, "Windows command wrapper missing", "缺少 Windows 命令包装", "Windows may fail to start a package runner directly.", "Windows 可能无法直接启动包运行器。", "Launch the runner through cmd /c on Windows.", "在 Windows 上通过 cmd /c 启动运行器。"),
     rule("MP-COMPAT-002", "compatibility", "warning", 6, 18, "Windows-only wrapper", "仅适用于 Windows 的命令包装", "The Windows command interpreter is unavailable on POSIX.", "POSIX 系统没有 Windows 命令解释器。", "Run the inner command directly on POSIX.", "在 POSIX 系统直接执行内部命令。"),
     rule("MP-COMPAT-003", "compatibility", "error", 12, 24, "Incorrect server table", "服务器根键不匹配", "The root key does not match the selected client.", "根键与所选客户端不匹配。", "Use the server table expected by this client.", "使用该客户端要求的服务器根键。"),
-    rule("MP-COMPAT-004", "compatibility", "warning", 6, 18, "Incorrect endpoint field", "端点字段不匹配", "The client expects a different URL field.", "客户端要求使用其他网址字段。", "Use serverUrl for Windsurf and url elsewhere.", "Windsurf 使用 serverUrl，其他客户端使用 url。"),
+    rule("MP-COMPAT-004", "compatibility", "warning", 6, 18, "Incorrect endpoint field", "端点字段不匹配", "The client expects a different URL field.", "客户端要求使用其他网址字段。", "Use serverUrl for Windsurf and Antigravity, httpUrl for Gemini HTTP, baseUrl or url for Cherry Studio, and url otherwise.", "Windsurf 和 Antigravity 使用 serverUrl，Gemini HTTP 使用 httpUrl，Cherry Studio 使用 baseUrl 或 url，其余使用 url。"),
     rule("MP-COMPAT-005", "compatibility", "warning", 6, 18, "Remote desktop transport", "桌面版远程传输兼容性", "This desktop configuration may only support stdio.", "该桌面版配置可能仅支持 stdio。", "Use a local stdio bridge or a remote-capable client.", "使用本地 stdio 桥接或支持远程连接的客户端。"),
     rule("MP-REL-001", "reliability", "warning", 6, 18, "Unpinned package", "未锁定包版本", "A launch can fetch a different package version.", "不同启动过程可能获取不同的包版本。", "Pin a reviewed version or image digest.", "锁定已审核的版本或镜像摘要。"),
     rule("MP-REL-002", "reliability", "error", 12, 36, "Incomplete or mixed transport", "传输配置缺失或混用", "A server needs one launch command or one remote endpoint.", "服务器需要且仅需要一个启动命令或远程端点。", "Set the command for stdio or the URL for HTTP and SSE.", "stdio 设置命令，HTTP 和 SSE 设置网址。"),
@@ -1372,12 +1494,56 @@ exports.RULE_CATALOG = [
     rule("MP-HYG-002", "hygiene", "info", 2, 8, "Empty environment value", "环境变量值为空", "An environment entry has no value.", "环境变量条目没有值。", "Provide a runtime value or remove the entry.", "提供运行时值或移除此条目。")
 ];
 },
+"core/schema.js"(module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.endpointField = endpointField;
+exports.inferRemoteTransport = inferRemoteTransport;
+exports.enabledFields = enabledFields;
+exports.commandFields = commandFields;
+function endpointField(client, transport) {
+    if (client === "windsurf" || client === "antigravity")
+        return "serverUrl";
+    if (client === "gemini-cli" && transport !== "sse")
+        return "httpUrl";
+    if (client === "cherry-studio")
+        return "baseUrl";
+    return "url";
+}
+function inferRemoteTransport(url) {
+    return /\/sse\/?(?:[?#]|$)/i.test(url) ? "sse" : "http";
+}
+function enabledFields(client, enabled) {
+    if (client === "cherry-studio")
+        return { isActive: enabled };
+    if (enabled)
+        return {};
+    if (client === "codex-cli" || client === "opencode" || client === "zed")
+        return { enabled: false };
+    return { disabled: true };
+}
+function commandFields(client, command, args, env) {
+    const hasEnv = env && Object.keys(env).length > 0;
+    if (client === "opencode")
+        return { command: [command, ...args], ...(hasEnv ? { environment: env } : {}) };
+    if (client === "zed")
+        return { command: { path: command, args, ...(hasEnv ? { env } : {}) } };
+    const fields = { command };
+    if (args.length)
+        fields.args = args;
+    if (hasEnv)
+        fields.env = env;
+    return fields;
+}
+},
 "core/security.js"(module, exports) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.masked = exports.authEnvField = exports.authScheme = exports.authHeader = void 0;
 exports.isSensitiveEnvKey = isSensitiveEnvKey;
 exports.sensitiveHeader = sensitiveHeader;
+exports.variableReference = variableReference;
+exports.adaptBracedReferences = adaptBracedReferences;
 exports.variables = variables;
 exports.singleVariable = singleVariable;
 exports.isPlain = isPlain;
@@ -1402,7 +1568,20 @@ function sensitiveHeader(key) {
     return name.endsWith(exports.authHeader.toLowerCase()) || isSensitiveEnvKey(key) ||
         /(?:^|[-_])(cookie|signature|auth)(?:[-_]|$)/.test(name);
 }
-const reference = /\$\{(?:(?:env|input)[.:])?([\w.-]+)(?::-[^}]*)?\}|\$([a-z_]\w*)|%([a-z_]\w*)%|\{\{\s*([\w.-]+)\s*\}\}/gi;
+const reference = /(?:\$\{(?:(?:env|input)[.:])?|\{env:)([\w.-]+)(?::-[^}]*)?\}|\$([a-z_]\w*)|%([a-z_]\w*)%|\{\{\s*([\w.-]+)\s*\}\}/gi;
+function variableReference(key, target) {
+    if (target === "opencode")
+        return "{env:" + key + "}";
+    const prefix = target === "vscode" || target === "cursor" ? "{env:" : "{";
+    return "$" + prefix + key + "}";
+}
+function adaptBracedReferences(value, target) {
+    return value.replace(reference, (token, key) => {
+        if (!key || token.includes(":-") || /^\$\{input[.:]/i.test(token))
+            return token;
+        return variableReference(key, target);
+    });
+}
 function variables(value) {
     return [...new Set(Array.from(value.matchAll(reference), m => (m[1] ?? m[2] ?? m[3] ?? m[4])))];
 }
@@ -1417,7 +1596,7 @@ function singleVariable(value) {
 function isPlain(value) {
     if (!value?.trim() || value === exports.masked)
         return false;
-    if (/\$\{[^}]+:-[^}]+\}/.test(value))
+    if (/(?:\$\{|\{env:)[^}]+:-[^}]+\}/i.test(value))
         return true;
     const remainder = value.replace(reference, "").trim();
     return !!remainder && (remainder === value.trim() || remainder.toLowerCase() !== exports.authScheme.toLowerCase());
@@ -1731,27 +1910,36 @@ function displayPath(file, workspace) {
     const value = (0, node_path_1.relative)(workspace, file).split(node_path_1.sep).join("/");
     return value || (0, node_path_1.basename)(file);
 }
-function isConfigName(file) {
-    const lower = file.toLowerCase().replaceAll("\\", "/");
-    const name = (0, node_path_1.basename)(lower);
-    return name === "claude_desktop_config.json" || name === ".mcp.json" || name === ".mcp.jsonc" ||
-        name === "mcp.json" || name === "mcp.jsonc" || name === "cline_mcp_settings.json" ||
-        lower.endsWith("/.cursor/mcp.json") || lower.endsWith("/.cursor/mcp.jsonc") ||
-        lower.endsWith("/.vscode/mcp.json") || lower.endsWith("/.vscode/mcp.jsonc") ||
-        lower.endsWith("/.codeium/windsurf/mcp_config.json") ||
-        lower.endsWith("/.codex/config.toml") || name === "mcp_config.toml" || name === "codex.toml";
-}
+const dedicatedNames = new Set([
+    "mcp.json", "mcp.jsonc", ".mcp.json", ".mcp.jsonc", "claude_desktop_config.json",
+    "mcp_config.json", "cline_mcp_settings.json", "opencode.json", "opencode.jsonc",
+    "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml"
+]);
+const settingsKeys = ["mcpServers", "context_servers", "servers"];
+const exportKeys = ["mcpServers", "context_servers", "mcp_servers", "mcp"];
+const skipDirectories = new Set([".git", "node_modules", ".mcp-prism", "dist", "coverage"]);
 function isConfigCandidate(file) {
-    if (isConfigName(file))
+    const name = (0, node_path_1.basename)(file).toLowerCase();
+    if (dedicatedNames.has(name))
         return true;
-    const lower = file.toLowerCase();
-    if (!lower.endsWith(".json") && !lower.endsWith(".jsonc") && !lower.endsWith(".toml"))
+    if (!/\.(?:jsonc?|toml)$/u.test(name))
         return false;
     try {
         const content = (0, node_fs_1.readFileSync)(file, "utf8");
-        if (lower.endsWith(".toml"))
-            return /mcp_servers/u.test(content);
-        return /mcpServers|mcp_servers|\[\s*mcp_servers/u.test(content);
+        if (name.endsWith(".toml")) {
+            return content.includes("mcp_servers") && Object.hasOwn((0, core_1.parseToml)(content).data, "mcp_servers");
+        }
+        const settings = name === "settings.json" || name === "settings.jsonc";
+        if (!settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content))
+            return false;
+        const keys = settings ? settingsKeys : exportKeys;
+        const { data, diagnostics, lineMap } = (0, core_1.parseJsonc)(content);
+        if (diagnostics.some(d => d.severity === "error"))
+            return keys.some(key => lineMap.has(key));
+        return keys.some(key => {
+            const value = data[key];
+            return typeof value === "object" && value !== null && !Array.isArray(value);
+        });
     }
     catch {
         return false;
@@ -1766,11 +1954,11 @@ function collectDirectory(directory, workspace, result) {
         return;
     }
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-        if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".mcp-prism")
-            continue;
         const path = (0, node_path_1.join)(directory, entry.name);
-        if (entry.isDirectory())
-            collectDirectory(path, workspace, result);
+        if (entry.isDirectory()) {
+            if (!skipDirectories.has(entry.name.toLowerCase()))
+                collectDirectory(path, workspace, result);
+        }
         else if (entry.isFile() && isConfigCandidate(path)) {
             try {
                 result.push(resolveWorkspacePath(path, workspace, workspace));
@@ -2051,7 +2239,7 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ACTION_VERSION = void 0;
-exports.ACTION_VERSION = "0.1.0";
+exports.ACTION_VERSION = "0.2.0";
 __exportStar(__load("action/action.js"), exports);
 __exportStar(__load("action/github.js"), exports);
 __exportStar(__load("action/inputs.js"), exports);
@@ -2152,7 +2340,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.OUTPUTS = exports.INPUTS = exports.ACTION_OUTPUT_NAMES = exports.ACTION_INPUT_NAMES = exports.ACTION_MANIFEST = void 0;
 exports.ACTION_MANIFEST = {
     name: "MCP Prism",
-    description: "Audit MCP client configs (Claude, Codex TOML, Cursor, VS Code, Windsurf, Cline) for security risks, Windows npx compatibility, and conflicts.",
+    description: "Audit security, Windows npx compatibility & conflicts across 15 MCP clients (Claude, Codex, Cursor, OpenCode, Zed & more).",
     main: "packages/action/dist/action.cjs",
     using: "node20"
 };

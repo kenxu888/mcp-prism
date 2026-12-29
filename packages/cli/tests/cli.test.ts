@@ -108,6 +108,12 @@ describe("conversion and merging", () => {
     const result = await run(["convert", "-", "--to", id], { stdin: clean });
     expect(result).toMatchObject({ code: 0, stderr: "" });
     if (syntax === "toml") expect(result.stdout).toContain("[mcp_servers.demo]");
+    else if (id === "opencode") expect(JSON.parse(result.stdout).mcp.demo).toEqual({
+      type: "local", command: ["node", "demo.js"]
+    });
+    else if (id === "zed") expect(JSON.parse(result.stdout).context_servers.demo).toEqual({
+      source: "custom", command: { path: "node", args: ["demo.js"] }
+    });
     else expect(JSON.parse(result.stdout)[rootKey].demo).toMatchObject({ command: "node", args: ["demo.js"] });
   });
 

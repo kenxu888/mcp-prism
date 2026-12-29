@@ -1,13 +1,15 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { CLIENT_FORMATS, normalizeMcpWorkspace } from "@mcp-prism/core";
 import { expect, it, vi } from "vitest";
 import { discoverFiles } from "../src/discovery.js";
 import { clean, workspace } from "./support.js";
 
 it("discovers only supported names, in stable order, with relative portable paths", async () => {
   const { cwd, write } = workspace();
-  const names = [".mcp.json", ".vscode/mcp.json", "claude_desktop_config.json", "cline_mcp_settings.json",
-    "config.toml", "mcp.json", "mcp.jsonc", "mcp_config.json"];
+  const names = [".mcp.json", ".mcp.jsonc", ".vscode/mcp.json", "cherry_studio_mcp.json",
+    "claude_desktop_config.json", "cline_mcp_settings.json", "config.toml", "mcp.json", "mcp.jsonc",
+    "mcp_config.json", "opencode.json", "opencode.jsonc"];
   for (const name of [...names].reverse()) write(name, name === "config.toml" ? "[mcp_servers.demo]" : clean);
   for (const dir of [".git", "node_modules", "dist", "coverage"]) write("inner/" + dir + "/mcp.json", clean);
   write("nested/config.toml", "other = true");
@@ -16,6 +18,67 @@ it("discovers only supported names, in stable order, with relative portable path
   const files = await discoverFiles([], { cwd });
   expect(files.map(f => f.path)).toEqual(names);
   expect(files[0]).toEqual({ path: ".mcp.json", content: clean });
+});
+
+it("finds every client's default path and preserves the client inferred by core", async () => {
+  const { cwd, write } = workspace();
+  const expected = CLIENT_FORMATS.map(({ id, defaultPath, rootKey, syntax }) => {
+    const path = defaultPath.replace(/^~\//, "");
+    write(path, syntax === "toml" ? "[mcp_servers]" : JSON.stringify({ [rootKey]: {} }));
+    return { path, format: id };
+  });
+  const { files } = normalizeMcpWorkspace(await discoverFiles([], { cwd }));
+  expect(files).toHaveLength(15);
+  expect(files.map(({ path, format }) => ({ path, format }))).toEqual(expect.arrayContaining(expected));
+});
+
+it("only admits shared settings and TOML files with MCP keys at the root", async () => {
+  const { cwd, write } = workspace();
+  write(".gemini/settings.json", clean);
+  write(".zed/settings.json", '{"context_servers" : {}}');
+  write("editor/settings.jsonc", '// comment\n{ "servers" : {}, }');
+  write("settings.json", '{"theme": "dark"}');
+  write("nested/settings.json", '{"extension": {"servers": {}}}');
+  write("comments/settings.jsonc", '// "mcpServers": {}\n{}');
+  write("other/settings.json", '{"mcp": {}}');
+  write(".codex/config.toml", '# [mcp_servers.demo]\nname = "mcp_servers"');
+  const files = await discoverFiles([], { cwd });
+  expect(files.map(file => file.path)).toEqual([
+    ".gemini/settings.json", ".zed/settings.json", "editor/settings.jsonc"
+  ]);
+});
+
+it("discovers dedicated Codex TOML files even when a server table is missing", async () => {
+  const { cwd, write } = workspace();
+  write("codex.toml", "[mcp_servers.demo]\ncommand = 'node'");
+  write("nested/mcp_config.toml", "enabled = true");
+  write("config.toml", "enabled = true");
+  const { files } = normalizeMcpWorkspace(await discoverFiles([], { cwd }));
+  expect(files).toMatchObject([
+    { path: "codex.toml", format: "codex-cli", serverCount: 1 },
+    { path: "nested/mcp_config.toml", format: "codex-cli", serverCount: 0 }
+  ]);
+});
+
+it("ignores non-object settings tables, including duplicate keys with warnings only", async () => {
+  const { cwd, write } = workspace();
+  write("settings.json", '{"servers": ["https://example.org"]}');
+  write("editor/settings.jsonc", '// preferences\n{"servers": true,}');
+  write(".gemini/settings.json", '{"mcpServers": null}');
+  write(".zed/settings.json", '{"context_servers": "local"}');
+  write("duplicate/settings.json", '{"servers": {}, "servers": 1}');
+  write("other/settings.json", '{"mcp": false}');
+  expect(await discoverFiles([], { cwd, allowEmpty: true })).toEqual([]);
+});
+
+it("keeps an object table alongside unrelated values and reports malformed settings", async () => {
+  const { cwd, write } = workspace();
+  write("mixed/settings.json", '{"servers": false, "mcpServers": {}}');
+  write("broken/settings.jsonc", '{"context_servers": {');
+  write("other/settings.json", '{"extension": {"servers": ');
+  const { files, diagnostics } = normalizeMcpWorkspace(await discoverFiles([], { cwd }));
+  expect(files.map(file => file.path)).toEqual(["broken/settings.jsonc", "mixed/settings.json"]);
+  expect(diagnostics).toContainEqual(expect.objectContaining({ file: "broken/settings.jsonc", severity: "error" }));
 });
 
 it("includes depth six and stops before depth seven", async () => {

@@ -1,24 +1,34 @@
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { clientWorkspace, testDirectory } from "./support.js";
 
 describe("standalone action bundle", () => {
   it("runs with only Node.js and the bundled core", () => {
-    const root = mkdtempSync(join(tmpdir(), "mcp-prism-bundle-"));
-    try {
-      const output = join(root, "output.txt");
-      const summary = join(root, "summary.md");
-      const env = { ...process.env, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary,
-        INPUT_FAIL_ON: "none", INPUT_ANNOTATE: "false", INPUT_WRITE_SUMMARY: "true" };
-      const bundle = resolveBundle();
-      const result = spawnBundle(bundle, root, env);
-      expect(result.status).toBe(0);
-      expect(readFileSync(output, "utf8")).toContain("score=");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    const root = testDirectory();
+    const result = spawnBundle(root, { GITHUB_STEP_SUMMARY: join(root, "summary.md"),
+      INPUT_FAIL_ON: "none", INPUT_ANNOTATE: "false", INPUT_WRITE_SUMMARY: "true" });
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("score=");
+    expect(readFileSync(join(root, "summary.md"), "utf8")).toContain("MCP");
+  });
+
+  it("scans OpenCode, Zed and Gemini CLI and fails on the annotated trust setting", () => {
+    const result = spawnBundle(clientWorkspace(), { "INPUT_FAIL-ON": "error", INPUT_ANNOTATE: "true" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("::error file=.gemini/settings.json,line=5,title=MP-SEC-003");
+    expect(result.output).toContain("server-count=3");
+    expect(result.output).toContain("error-count=1");
+    expect(result.output).toContain("passed=false");
+    const reportPath = result.output.match(/^report-json-path=(.+)$/m)![1]!;
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    expect(report.workspace.files).toMatchObject([
+      { path: ".gemini/settings.json", format: "gemini-cli" },
+      { path: ".zed/settings.json", format: "zed" },
+      { path: "opencode.jsonc", format: "opencode" }
+    ]);
   });
 
   it("contains every declared output and no package runtime require", () => {
@@ -31,19 +41,12 @@ describe("standalone action bundle", () => {
   });
 
   it("accepts the real hyphenated runner variable in the bundled entrypoint", () => {
-    const root = mkdtempSync(join(tmpdir(), "mcp-prism-bundle-input-"));
-    try {
-      const config = join(root, ".mcp.json");
-      writeFileSync(config, JSON.stringify({ mcpServers: { local: { command: "node", args: ["server.js"] } } }));
-      const output = join(root, "output.txt");
-      const env = { ...process.env, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: output, "INPUT_FAIL-ON": "none",
-        "INPUT_ANNOTATE": "false", "INPUT_WRITE-SUMMARY": "false" };
-      const result = spawnBundle(resolveBundle(), root, env);
-      expect(result.status).toBe(0);
-      expect(readFileSync(output, "utf8")).toContain("passed=true");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    const root = testDirectory();
+    writeFileSync(join(root, ".mcp.json"), JSON.stringify({ mcpServers: { local: {} } }));
+    const result = spawnBundle(root, { "INPUT_FAIL-ON": "none", INPUT_ANNOTATE: "false", "INPUT_WRITE-SUMMARY": "false" });
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("error-count=1");
+    expect(result.output).toContain("passed=true");
   });
 });
 
@@ -51,17 +54,23 @@ function resolveBundle(): string {
   return join(process.cwd(), "dist", "action.cjs");
 }
 
-function spawnBundle(bundle: string, cwd: string, env: NodeJS.ProcessEnv) {
-  let result = spawnSync(process.execPath, [bundle], { cwd, env, encoding: "utf8" });
-  if (process.platform === "win32" && (result.error?.code === "EPERM" || result.error?.message.includes("EPERM"))) {
-    const outFd = openSync(join(cwd, "stdout.txt"), "w");
-    const errFd = openSync(join(cwd, "stderr.txt"), "w");
-    try {
-      result = spawnSync(process.execPath, [bundle], { cwd, env, stdio: ["ignore", outFd, errFd] });
-    } finally {
-      closeSync(outFd);
-      closeSync(errFd);
-    }
+function spawnBundle(cwd: string, inputs: NodeJS.ProcessEnv) {
+  const output = join(cwd, "output.txt");
+  const env = { GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: output, ...inputs };
+  // File descriptors keep the annotation stream available on Windows without anonymous pipes.
+  const stdout = join(cwd, "stdout.txt");
+  const stderr = join(cwd, "stderr.txt");
+  const outFd = openSync(stdout, "w");
+  const errFd = openSync(stderr, "w");
+  try {
+    const result = spawnSync(process.execPath, [resolveBundle()], {
+      cwd, env, windowsHide: true, timeout: 10000, stdio: ["ignore", outFd, errFd]
+    });
+    if (result.error) throw result.error;
+    return { status: result.status, stdout: readFileSync(stdout, "utf8"),
+      stderr: readFileSync(stderr, "utf8"), output: readFileSync(output, "utf8") };
+  } finally {
+    closeSync(outFd);
+    closeSync(errFd);
   }
-  return result;
 }
