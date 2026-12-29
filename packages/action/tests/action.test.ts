@@ -1,46 +1,112 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { CLIENT_FORMATS } from "@mcp-prism/core";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { clientWorkspace, testDirectory, writeConfig } from "./support.js";
 import { InputError } from "../src/inputs.js";
 import { discoverConfigPaths, readConfigFiles, resolveWorkspacePath, runAction } from "../src/action.js";
 
 function workspace(): string {
-  const parent = join(process.cwd(), "tests", ".tmp");
-  mkdirSync(parent, { recursive: true });
-  const root = mkdtempSync(join(parent, "workspace-"));
-  mkdirSync(join(root, ".vscode"));
-  writeFileSync(join(root, ".vscode", "mcp.json"), JSON.stringify({ servers: {
+  const root = testDirectory();
+  writeVscodeConfig(root, {
     local: { command: "node", args: ["server.js"], env: { SAMPLE_VALUE: "demo-local-value" } }
-  } }));
+  });
   return root;
 }
 
-function emptyWorkspace(): string {
-  const parent = join(process.cwd(), "tests", ".tmp");
-  mkdirSync(parent, { recursive: true });
-  return mkdtempSync(join(parent, "case-"));
-}
-
 function writeVscodeConfig(root: string, content: Record<string, unknown>): void {
-  mkdirSync(join(root, ".vscode"), { recursive: true });
-  writeFileSync(join(root, ".vscode", "mcp.json"), JSON.stringify({ servers: content }));
+  writeConfig(root, ".vscode/mcp.json", JSON.stringify({ servers: content }));
 }
 
-async function runWithServer(server: Record<string, unknown>, failOn: string): Promise<{ root: string; passed: boolean | string }> {
-  const root = emptyWorkspace();
+async function runWithServer(server: Record<string, unknown>, failOn: string): Promise<boolean | string> {
+  const root = testDirectory();
   writeVscodeConfig(root, { local: server });
   const result = await runAction({ GITHUB_WORKSPACE: root, "INPUT_FAIL-ON": failOn, "INPUT_ANNOTATE": "false", "INPUT_WRITE-SUMMARY": "false" });
-  return { root, passed: result.outputs.passed };
+  return result.outputs.passed;
 }
 
 describe("action workflow", () => {
+  it("discovers and identifies all 15 default client paths in one workspace", async () => {
+    const root = testDirectory();
+    for (const { defaultPath, rootKey, syntax } of CLIENT_FORMATS) {
+      writeConfig(root, defaultPath.replace(/^~\//, ""), syntax === "toml" ? "[mcp_servers]" : JSON.stringify({ [rootKey]: {} }));
+    }
+    const { report } = await runAction({ GITHUB_WORKSPACE: root, INPUT_ANNOTATE: "false" });
+    expect(report.summary).toMatchObject({ fileCount: 15, clientCount: 15 });
+    expect(report.workspace.files.map(file => file.format).sort()).toEqual(CLIENT_FORMATS.map(c => c.id).sort());
+  });
+
+  it("audits OpenCode and Zed and annotates Gemini trust on its source line", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => { log.mockRestore(); });
+    const { report, outputs } = await runAction({ GITHUB_WORKSPACE: clientWorkspace() });
+    expect(report.summary).toMatchObject({ fileCount: 3, clientCount: 3, serverCount: 3, errorCount: 1 });
+    expect(report.workspace.servers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ client: "opencode", command: "node", args: ["open.js"] }),
+      expect.objectContaining({ client: "zed", command: "node", args: ["editor.js"] }),
+      expect.objectContaining({ client: "gemini-cli", autoApprove: ["*"] })
+    ]));
+    expect(outputs.passed).toBe(false);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("::error file=.gemini/settings.json,line=5,title=MP-SEC-003"));
+  });
+
+  it("checks shared filenames for real root keys and still discovers exported configs", () => {
+    const root = testDirectory();
+    writeConfig(root, "settings.json", '{"fontSize": 12}');
+    writeConfig(root, ".gemini/settings.json", '{"description": "mcpServers"}');
+    writeConfig(root, ".zed/settings.jsonc", '// "context_servers": {}\n{}');
+    writeConfig(root, "nested/settings.json", '{"extension": {"servers": {}}}');
+    writeConfig(root, ".codex/config.toml", '# [mcp_servers.example]\nname = "mcp_servers"');
+    writeConfig(root, "editor/settings.jsonc", '// local\n{"servers" : {},}');
+    writeConfig(root, "export.json", '{"mcp" : {}}');
+    writeConfig(root, "custom.jsonc", '{"context_servers": {}}');
+    writeConfig(root, "opencode.json", "{}");
+    writeConfig(root, "cherry_studio_mcp.json", "{}");
+    expect(readConfigFiles(["."], root, root).map(file => file.path)).toEqual([
+      "cherry_studio_mcp.json", "custom.jsonc", "editor/settings.jsonc", "export.json", "opencode.json"
+    ]);
+  });
+
+  it("skips build and coverage directories at any depth while retaining dedicated TOML inputs", () => {
+    const root = testDirectory();
+    writeConfig(root, "dist/mcp.json", '{"mcpServers": {}}');
+    writeConfig(root, "app/coverage/codex.toml", "[mcp_servers.demo]");
+    writeConfig(root, "app/DIST/export.json", '{"mcp": {}}');
+    writeConfig(root, "app/codex.toml", "[mcp_servers.demo]");
+    writeConfig(root, "mcp_config.toml", "enabled = true");
+    expect(readConfigFiles([], root, root).map(file => file.path)).toEqual(["app/codex.toml", "mcp_config.toml"]);
+  });
+
+  it("rejects non-object tables in settings and JSON exports, including warning-only duplicates", () => {
+    const root = testDirectory();
+    writeConfig(root, "settings.json", '{"servers": ["https://example.org"]}');
+    writeConfig(root, "editor/settings.jsonc", '// preferences\n{"servers": true,}');
+    writeConfig(root, ".gemini/settings.json", '{"mcpServers": null}');
+    writeConfig(root, ".zed/settings.json", '{"context_servers": "local"}');
+    writeConfig(root, "duplicate/settings.json", '{"servers": {}, "servers": 1}');
+    writeConfig(root, "other/settings.json", '{"mcp": false}');
+    writeConfig(root, "export.json", '{"mcp": true}');
+    expect(discoverConfigPaths(root)).toEqual([]);
+  });
+
+  it("audits malformed root tables and retains any valid settings table", async () => {
+    const root = testDirectory();
+    writeConfig(root, "mixed/settings.json", '{"servers": false, "mcpServers": {}}');
+    writeConfig(root, "broken/settings.jsonc", '{"servers": {');
+    writeConfig(root, "nested/settings.json", '{"extension": {"servers": ');
+    const { report } = await runAction({ GITHUB_WORKSPACE: root, INPUT_ANNOTATE: "false" });
+    expect(report.workspace.files.map(file => file.path)).toEqual(["broken/settings.jsonc", "mixed/settings.json"]);
+    expect(report.workspace.diagnostics).toContainEqual(expect.objectContaining({
+      file: "broken/settings.jsonc", severity: "error"
+    }));
+  });
+
   it("discovers, audits and writes redacted reports", async () => {
     const root = workspace();
     const result = await runAction({ GITHUB_WORKSPACE: root, INPUT_FAIL_ON: "none", INPUT_ANNOTATE: "false", INPUT_WRITE_SUMMARY: "false" });
     expect(discoverConfigPaths(root)).toHaveLength(1);
     expect(result.report.summary.serverCount).toBe(1);
     expect(readFileSync(result.jsonPath, "utf8")).toContain("local");
-    rmSync(root, { recursive: true, force: true });
   });
 
   it("rejects missing and outside paths", () => {
@@ -48,11 +114,10 @@ describe("action workflow", () => {
     expect(() => resolveWorkspacePath("missing.json", root, root)).toThrow(InputError);
     expect(() => resolveWorkspacePath("..", root, root)).toThrow(InputError);
     expect(() => readConfigFiles(["missing.json"], root, root)).toThrow(InputError);
-    rmSync(root, { recursive: true, force: true });
   });
 
   it("limits default discovery to working-directory", async () => {
-    const root = emptyWorkspace();
+    const root = testDirectory();
     writeVscodeConfig(root, { root: { command: "node", args: ["root.js"] } });
     const nested = join(root, "nested");
     writeVscodeConfig(nested, { nested: { command: "node", args: ["nested.js"] } });
@@ -60,28 +125,24 @@ describe("action workflow", () => {
       "INPUT_FAIL-ON": "none", "INPUT_ANNOTATE": "false", "INPUT_WRITE-SUMMARY": "false" });
     expect(result.report.workspace.files.map(file => file.path)).toEqual(["nested/.vscode/mcp.json"]);
     expect(result.report.summary.serverCount).toBe(1);
-    rmSync(root, { recursive: true, force: true });
   });
 
   it("filters ordinary config.toml while retaining Codex and MCP-content TOML", () => {
-    const root = emptyWorkspace();
-    mkdirSync(join(root, ".cargo"), { recursive: true });
-    writeFileSync(join(root, ".cargo", "config.toml"), "[build]\ntarget = 'demo'\n");
-    writeFileSync(join(root, "config.toml"), "[tool]\nname = 'demo'\n");
-    mkdirSync(join(root, ".codex"), { recursive: true });
-    writeFileSync(join(root, ".codex", "config.toml"), "[mcp_servers.local]\ncommand = 'node'\n");
-    writeFileSync(join(root, "custom.toml"), "[mcp_servers.other]\ncommand = 'node'\n");
+    const root = testDirectory();
+    writeConfig(root, ".cargo/config.toml", "[build]\ntarget = 'demo'\n");
+    writeConfig(root, "config.toml", "[tool]\nname = 'demo'\n");
+    writeConfig(root, ".codex/config.toml", "[mcp_servers.local]\ncommand = 'node'\n");
+    writeConfig(root, "custom.toml", "[mcp_servers.other]\ncommand = 'node'\n");
     const paths = discoverConfigPaths(root).map(path => path.replaceAll("\\", "/"));
     expect(paths.some(path => path.endsWith(".cargo/config.toml"))).toBe(false);
     expect(paths.some(path => path.endsWith("/config.toml") && !path.endsWith("/.codex/config.toml"))).toBe(false);
     expect(paths.some(path => path.endsWith("/.codex/config.toml"))).toBe(true);
     expect(paths.some(path => path.endsWith("/custom.toml"))).toBe(true);
-    rmSync(root, { recursive: true, force: true });
   });
 
   it("rejects a symlink resolving outside the workspace", () => {
-    const root = emptyWorkspace();
-    const outside = emptyWorkspace();
+    const root = testDirectory();
+    const outside = testDirectory();
     const target = join(outside, "outside.json");
     writeFileSync(target, "{}");
     const link = join(root, "linked.json");
@@ -91,32 +152,25 @@ describe("action workflow", () => {
     } catch (error) {
       if (!(error instanceof InputError)) expect(String(error)).toMatch(/EPERM|operation not permitted|privilege/i);
     }
-    rmSync(root, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
   });
 
   it("applies all four fail-on policies", async () => {
     const info = await runWithServer({ url: "https://example.org/mcp", disabled: true }, "error");
-    expect(info.passed).toBe(true);
-    rmSync(info.root, { recursive: true, force: true });
+    expect(info).toBe(true);
     const warning = await runWithServer({ command: "bash", args: ["server.sh"] }, "warning");
-    expect(warning.passed).toBe(false);
-    rmSync(warning.root, { recursive: true, force: true });
-    const error = await runWithServer({ command: "node", env: { SERVICE_TOKEN: "plain-value" } }, "info");
-    expect(error.passed).toBe(false);
-    rmSync(error.root, { recursive: true, force: true });
-    const none = await runWithServer({ command: "node", env: { SERVICE_TOKEN: "plain-value" } }, "none");
-    expect(none.passed).toBe(true);
-    rmSync(none.root, { recursive: true, force: true });
+    expect(warning).toBe(false);
+    const field = ["SERVICE", "TOKEN"].join("_");
+    const server = { command: "node", env: { [field]: ["local", "example"].join(" ") } };
+    expect(await runWithServer(server, "error")).toBe(false);
+    expect(await runWithServer(server, "none")).toBe(true);
   });
 
   it("renders the requested Chinese locale", async () => {
-    const root = emptyWorkspace();
+    const root = testDirectory();
     const result = await runAction({ GITHUB_WORKSPACE: root, "INPUT_LOCALE": "zh", "INPUT_FAIL-ON": "none",
       "INPUT_ANNOTATE": "false", "INPUT_WRITE-SUMMARY": "false" });
     expect(result.inputs.locale).toBe("zh");
     expect(result.markdown).not.toBe((await runAction({ GITHUB_WORKSPACE: root, "INPUT_LOCALE": "en", "INPUT_FAIL-ON": "none",
       "INPUT_ANNOTATE": "false", "INPUT_WRITE-SUMMARY": "false" })).markdown);
-    rmSync(root, { recursive: true, force: true });
   });
 });

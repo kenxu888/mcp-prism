@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
-  analyzeMcp, diffReports, formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, type AnalysisReport,
-  type DiffReport, type McpFileInput
+  analyzeMcp, diffReports, formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, parseJsonc, parseToml,
+  type AnalysisReport, type DiffReport, type McpFileInput
 } from "@mcp-prism/core";
 import { InputError, parseInputs, type ActionInputs } from "./inputs.js";
 import { updatePullRequestComment, writeAnnotations, writeOutputs, writeStepSummary, type ActionOutputs } from "./github.js";
@@ -42,25 +42,34 @@ function displayPath(file: string, workspace: string): string {
   return value || basename(file);
 }
 
-function isConfigName(file: string): boolean {
-  const lower = file.toLowerCase().replaceAll("\\", "/");
-  const name = basename(lower);
-  return name === "claude_desktop_config.json" || name === ".mcp.json" || name === ".mcp.jsonc" ||
-    name === "mcp.json" || name === "mcp.jsonc" || name === "cline_mcp_settings.json" ||
-    lower.endsWith("/.cursor/mcp.json") || lower.endsWith("/.cursor/mcp.jsonc") ||
-    lower.endsWith("/.vscode/mcp.json") || lower.endsWith("/.vscode/mcp.jsonc") ||
-    lower.endsWith("/.codeium/windsurf/mcp_config.json") ||
-    lower.endsWith("/.codex/config.toml") || name === "mcp_config.toml" || name === "codex.toml";
-}
+const dedicatedNames = new Set([
+  "mcp.json", "mcp.jsonc", ".mcp.json", ".mcp.jsonc", "claude_desktop_config.json",
+  "mcp_config.json", "cline_mcp_settings.json", "opencode.json", "opencode.jsonc",
+  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml"
+]);
+const settingsKeys = ["mcpServers", "context_servers", "servers"];
+const exportKeys = ["mcpServers", "context_servers", "mcp_servers", "mcp"];
+const skipDirectories = new Set([".git", "node_modules", ".mcp-prism", "dist", "coverage"]);
 
 function isConfigCandidate(file: string): boolean {
-  if (isConfigName(file)) return true;
-  const lower = file.toLowerCase();
-  if (!lower.endsWith(".json") && !lower.endsWith(".jsonc") && !lower.endsWith(".toml")) return false;
+  const name = basename(file).toLowerCase();
+  if (dedicatedNames.has(name)) return true;
+  if (!/\.(?:jsonc?|toml)$/u.test(name)) return false;
   try {
     const content = readFileSync(file, "utf8");
-    if (lower.endsWith(".toml")) return /mcp_servers/u.test(content);
-    return /mcpServers|mcp_servers|\[\s*mcp_servers/u.test(content);
+    if (name.endsWith(".toml")) {
+      return content.includes("mcp_servers") && Object.hasOwn(parseToml(content).data, "mcp_servers");
+    }
+    const settings = name === "settings.json" || name === "settings.jsonc";
+    if (!settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content)) return false;
+    const keys = settings ? settingsKeys : exportKeys;
+    const { data, diagnostics, lineMap } = parseJsonc(content);
+    // A syntax error can leave only the root key's location available for auditing.
+    if (diagnostics.some(d => d.severity === "error")) return keys.some(key => lineMap.has(key));
+    return keys.some(key => {
+      const value = data[key];
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    });
   } catch {
     return false;
   }
@@ -71,10 +80,10 @@ function collectDirectory(directory: string, workspace: string, result: string[]
   try { entries = readdirSync(directory, { withFileTypes: true }); }
   catch { return; }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".mcp-prism") continue;
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) collectDirectory(path, workspace, result);
-    else if (entry.isFile() && isConfigCandidate(path)) {
+    if (entry.isDirectory()) {
+      if (!skipDirectories.has(entry.name.toLowerCase())) collectDirectory(path, workspace, result);
+    } else if (entry.isFile() && isConfigCandidate(path)) {
       try { result.push(resolveWorkspacePath(path, workspace, workspace)); } catch { /* a disappearing file is ignored during discovery */ }
     }
   }

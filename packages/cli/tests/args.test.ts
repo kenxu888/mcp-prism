@@ -1,7 +1,20 @@
+import { CLIENT_FORMATS } from "@mcp-prism/core";
 import { describe, expect, it } from "vitest";
-import { parseArgs } from "../src/args.js";
+import { help, parseArgs } from "../src/args.js";
 
 describe("command line grammar", () => {
+  it("accepts and lists every core format for both client flags in both locales", () => {
+    expect(CLIENT_FORMATS).toHaveLength(15);
+    const en = help("en");
+    const zh = help("zh");
+    expect(en).toContain("Clients (15)");
+    expect(zh).toContain("客户端 (15)");
+    for (const { id } of CLIENT_FORMATS) {
+      expect(parseArgs(["convert", "--client", id, "--to", id])).toMatchObject({ client: id, to: id });
+      for (const text of [en, zh]) expect(text.split(/[,\s]+/)).toContain(id);
+    }
+  });
+
   it("short-circuits help and version before validating commands and flags", () => {
     expect(parseArgs([]).command).toBe("help");
     expect(parseArgs(["unknown", "--lang=zh", "--missing", "-h"])).toEqual({ command: "help", locale: "zh" });

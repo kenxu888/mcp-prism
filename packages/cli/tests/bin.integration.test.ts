@@ -31,8 +31,26 @@ function invoke(args: string[], input = "") {
 }
 
 it("runs the compiled entry point with early version and help flags", () => {
+  expect(CLI_VERSION).toBe("0.2.0");
   expect(invoke(["convert", "--version"])).toEqual({ status: 0, stdout: CLI_VERSION + "\n", stderr: "" });
   expect(invoke(["ui", "--port", "--help"]).stdout).toContain("mcp-prism");
+});
+
+it.each([
+  ["opencode", "mcp", "url"],
+  ["zed", "context_servers", "url"],
+  ["gemini-cli", "mcpServers", "httpUrl"],
+  ["antigravity", "mcpServers", "serverUrl"],
+  ["cherry-studio", "mcpServers", "baseUrl"],
+  ["roo-code", "mcpServers", "url"],
+  ["trae", "mcpServers", "url"],
+  ["kiro", "mcpServers", "url"]
+])("converts a remote server to %s with its native URL field", (id, root, field) => {
+  const url = "https://example.org/mcp";
+  const input = JSON.stringify({ mcpServers: { demo: { type: "http", url } } });
+  const result = invoke(["convert", "--stdin", "--client", "claude-code", "--to", id], input);
+  expect(result).toMatchObject({ status: 0, stderr: "" });
+  expect(JSON.parse(result.stdout)[root].demo[field]).toBe(url);
 });
 
 it("delivers JSON to stdout without progress messages", () => {

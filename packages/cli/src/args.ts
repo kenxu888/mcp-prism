@@ -149,6 +149,10 @@ export type CliArgs = ReturnType<typeof parseArgs>;
 
 export function help(locale: Locale): string {
   const zh = locale === "zh";
+  const clientRows: string[] = [];
+  for (let i = 0; i < clients.length; i += 5) {
+    clientRows.push("  " + clients.slice(i, i + 5).join(", "));
+  }
   return [
     (zh ? "用法" : "Usage") + "  mcp-prism <command> [paths...] [options]",
     "",
@@ -168,7 +172,8 @@ export function help(locale: Locale): string {
     "    --host <host>  --port <port>  --no-open",
     "",
     (zh ? "输入" : "Input") + "  --stdin / -  --client <client>  --platform auto|windows|posix",
-    (zh ? "客户端" : "Clients") + "  " + clients.join("|"),
+    (zh ? "客户端" : "Clients") + " (" + clients.length + ")  --client / --to",
+    ...clientRows,
     (zh ? "选项" : "Options") + "  --out <file>  --lang, --locale en|zh  -h, --help  -v, --version",
     zh ? "退出码  0 成功，1 参数或读写错误，2 策略未通过" : "Exit codes  0 success, 1 usage or I/O error, 2 policy failure",
     ""

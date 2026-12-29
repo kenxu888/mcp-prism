@@ -1,13 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { annotationCommand, truncateComment, updatePullRequestComment, writeOutputs } from "../src/github.js";
-
-function testDirectory(): string {
-  const parent = join(process.cwd(), "tests", ".tmp");
-  mkdirSync(parent, { recursive: true });
-  return mkdtempSync(join(parent, "github-"));
-}
+import { testDirectory } from "./support.js";
 
 describe("GitHub integration helpers", () => {
   it("emits a structured annotation with a title", () => {
@@ -54,7 +49,6 @@ describe("GitHub integration helpers", () => {
     expect(calls.length).toBe(21);
     expect(calls.at(-1)).toContain("PATCH");
     expect(calls.at(-1)).toContain("/issues/comments/99");
-    rmSync(directory, { recursive: true, force: true });
   });
 
   it("uses an enterprise API root and the issue comments collection for new comments", async () => {
@@ -73,7 +67,6 @@ describe("GitHub integration helpers", () => {
     expect(calls.at(-1)?.url).toBe("https://ghe.example/api/repos/owner/repository/issues/8/comments");
     expect(calls.at(-1)?.method).toBe("POST");
     expect(calls.at(-1)?.body).toContain("mcp-prism-comment");
-    rmSync(directory, { recursive: true, force: true });
   });
 
   it("stops comment pagination at twenty pages when no marker exists", async () => {
@@ -89,7 +82,6 @@ describe("GitHub integration helpers", () => {
       GITHUB_EVENT_PATH: event, GITHUB_REPOSITORY: "owner/repository"
     }, response);
     expect(pages).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
-    rmSync(directory, { recursive: true, force: true });
   });
 
   it("writes declared outputs without changing their values", () => {
@@ -99,7 +91,6 @@ describe("GitHub integration helpers", () => {
       "error-count": 0, "warning-count": 0, "info-count": 0, passed: true, "score-delta": 0,
       "report-json-path": "report.json", "report-markdown-path": "report.md" }, { GITHUB_OUTPUT: output });
     expect(readFileSync(output, "utf8")).toContain("score=100");
-    rmSync(directory, { recursive: true, force: true });
   });
 
   it("uses a collision-free heredoc for multiline outputs", () => {
@@ -112,6 +103,5 @@ describe("GitHub integration helpers", () => {
     const content = readFileSync(output, "utf8");
     expect(content).toContain("score<<MCP_PRISM_OUTPUT_score_1");
     expect(content).toContain("first\nMCP_PRISM_OUTPUT_score\nlast\nMCP_PRISM_OUTPUT_score_1");
-    rmSync(directory, { recursive: true, force: true });
   });
 });
