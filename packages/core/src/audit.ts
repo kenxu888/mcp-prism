@@ -2,13 +2,14 @@ import { needsWrapper, unwrap } from "./command.js";
 import { buildTopologyGraph } from "./graph.js";
 import { clientInfo, normalizeMcpWorkspace } from "./normalize.js";
 import { RULE_CATALOG, severityRank, visibleFindings } from "./rules.js";
-import { hasPrivilegedArgs, hasRootScope, isPlain, rootArgument, sanitizeUrl } from "./security.js";
+import { commandFields, enabledFields, endpointField } from "./schema.js";
+import { hasPrivilegedArgs, hasRootScope, isPlain, rootArgument, sanitizeUrl, variableReference } from "./security.js";
 import type {
   AnalysisReport, AnalyzeOptions, AuditCategory, AuditFinding, AuditSummary, ClientFormat,
   McpFileInput, NormalizedMcpServer, NormalizedMcpWorkspace, SourceLocation
 } from "./types.js";
 
-export const CORE_VERSION = "0.1.0";
+export const CORE_VERSION = "0.2.0";
 const definitions = new Map(RULE_CATALOG.map(rule => [rule.ruleId, rule]));
 const categories: AuditCategory[] = ["security", "compatibility", "reliability", "conflicts", "hygiene"];
 
@@ -60,6 +61,15 @@ function endpointIssue(value: string): string | undefined {
   }
 }
 
+function rootFix(client: ClientFormat = "claude-desktop"): string {
+  const { rootKey, syntax } = clientInfo(client);
+  return syntax === "toml" ? "[" + rootKey + "]" : JSON.stringify({ [rootKey]: {} });
+}
+
+function disableFix(client: ClientFormat): string {
+  return client === "codex-cli" ? "enabled = false" : JSON.stringify(enabledFields(client, false));
+}
+
 function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): AuditFinding[] {
   const ignored = new Set(options.ignoreRules);
   const platform = options.targetPlatform ?? "auto";
@@ -78,14 +88,13 @@ function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): Audi
     const expected = clientInfo(file.format).rootKey;
     if (file.rootKey && file.rootKey !== expected) {
       emit("MP-COMPAT-003", { file: file.path, line: file.rootLine ?? 1 },
-        file.format === "codex-cli" ? "[mcp_servers]" : JSON.stringify({ [expected]: {} }), undefined, file.format);
+        rootFix(file.format), undefined, file.format);
     }
   }
   for (const d of workspace.diagnostics) {
     if (d.severity !== "error") continue;
     const client = workspace.files.find(f => f.path === d.file)?.format;
-    emit("MP-REL-005", d, client === "codex-cli" ? "[mcp_servers]" :
-      JSON.stringify({ [client === "vscode" ? "servers" : "mcpServers"]: {} }), undefined, client);
+    emit("MP-REL-005", d, rootFix(client), undefined, client);
   }
 
   for (const s of workspace.servers) {
@@ -93,67 +102,80 @@ function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): Audi
     const loc = s.locations ?? {};
     const field = (key: string, value: unknown) =>
       codex ? key + " = " + JSON.stringify(value) : JSON.stringify({ [key]: value });
+    const customCommand = s.client === "opencode" || s.client === "zed";
     const launch = (command: string, args: string[]) => codex
-      ? field("command", command) + "\n" + field("args", args) : JSON.stringify({ command, args });
+      ? field("command", command) + "\n" + field("args", args)
+      : JSON.stringify(customCommand ? commandFields(s.client, command, args) : { command, args });
+    const argsFix = (args: string[]) => s.command && customCommand
+      ? launch(sanitizeUrl(s.command), args) : field("args", args);
     const at = (id: string, key: string, fix: string) => emit(id, loc[key] ?? s, fix, s);
+    const commandKey = loc["command.path"] ? "command.path" : loc["command.0"] ? "command.0" : "command";
     const urlKey = s.urlFieldUsed ?? "url";
-    const targetUrlKey = s.client === "windsurf" ? "serverUrl" : "url";
-    const urlFix = field(targetUrlKey, "https://example.org/mcp");
-    const disabled = codex ? field("enabled", false) : field("disabled", true);
+    const targetUrlKey = endpointField(s.client, s.transport);
+    const urlFix = field(targetUrlKey, s.transport === "sse" ? "https://example.org/sse" : "https://example.org/mcp");
+    const disabled = disableFix(s.client);
     const argsAt = (fn: (arg: string) => boolean) => loc["args." + s.args.findIndex(fn)] ?? loc.args ?? s;
     for (const e of s.env) {
       if (e.hasValue && (!e.isSensitiveKey || !isPlain(e.value))) continue;
-      const variable = "$" + (s.client === "vscode" ? "{env:" : "{") + e.key + "}";
-      const fix = codex ? field("env_vars", [e.key]) : field("env", { [e.key]: variable });
+      const env = { [e.key]: variableReference(e.key, s.client) };
+      const fix = codex ? field("env_vars", [e.key]) : s.client === "zed" ? field("command", { env })
+        : field(s.client === "opencode" ? "environment" : "env", env);
       emit(e.hasValue ? "MP-SEC-001" : "MP-HYG-002", e, fix, s);
     }
     for (const h of s.headers) {
       if (h.isSensitiveHeader && isPlain(h.value)) {
         emit("MP-SEC-002", h, codex ? field("env_http_headers." + JSON.stringify(h.key), "MCP_HEADER")
-          : field("headers", { [h.key]: "$" + "{env:MCP_HEADER}" }), s);
+          : field("headers", { [h.key]: variableReference("MCP_HEADER", s.client) }), s);
       }
     }
     if (s.autoApprove.includes("*")) {
-      const key = loc.alwaysAllow ? "alwaysAllow" : "autoApprove";
-      at("MP-SEC-003", key, field(key, []));
+      if (s.client === "gemini-cli" && loc.trust) at("MP-SEC-003", "trust", field("trust", false));
+      else {
+        const key = loc.alwaysAllow ? "alwaysAllow" : "autoApprove";
+        at("MP-SEC-003", key, field(key, []));
+      }
     }
     if (hasRootScope(s)) {
-      emit("MP-SEC-004", argsAt(rootArgument), field("args", ["./workspace"]), s);
+      const args = customCommand ? s.args.map(arg => rootArgument(arg)
+        ? arg.replace(/^(--[\w-]+=)?.*$/, "$1./workspace") : sanitizeUrl(arg)) : ["./workspace"];
+      emit("MP-SEC-004", argsAt(rootArgument), argsFix(args), s);
     }
     if (hasPrivilegedArgs(s.args)) {
-      emit("MP-SEC-005", argsAt(a => hasPrivilegedArgs([a])), field("args", ["run", "--rm", "-i", "image:1.0"]), s);
+      emit("MP-SEC-005", argsAt(a => hasPrivilegedArgs([a])), argsFix(["run", "--rm", "-i", "image:1.0"]), s);
     }
     if (s.url) {
       if (sanitizeUrl(s.url) !== s.url) at("MP-SEC-006", urlKey, urlFix);
       const issue = endpointIssue(s.url);
       if (issue) at(issue, urlKey, urlFix);
     }
-    if (s.capabilities.includes("shell")) at("MP-SEC-008", "command", disabled);
+    if (s.capabilities.includes("shell")) at("MP-SEC-008", commandKey, disabled);
     if (platform !== "posix" && needsWrapper(s.command)) {
-      at("MP-COMPAT-001", "command", launch("cmd", ["/c", s.command!, ...s.args.map(sanitizeUrl)]));
+      at("MP-COMPAT-001", commandKey, launch("cmd", ["/c", s.command!, ...s.args.map(sanitizeUrl)]));
     }
     if (platform !== "windows" && s.usesWindowsCmdWrapper) {
       const inner = unwrap(s.command, s.args);
-      at("MP-COMPAT-002", "command", launch(inner.command!, inner.args.map(sanitizeUrl)));
+      at("MP-COMPAT-002", commandKey, launch(sanitizeUrl(inner.command!), inner.args.map(sanitizeUrl)));
     }
-    if (s.urlFieldUsed && urlKey !== targetUrlKey) at("MP-COMPAT-004", urlKey, urlFix);
+    if (s.urlFieldUsed && urlKey !== targetUrlKey && !(s.client === "cherry-studio" && urlKey === "url")) {
+      at("MP-COMPAT-004", urlKey, urlFix);
+    }
     const remote = s.transport === "http" || s.transport === "sse";
     if (remote && s.client === "claude-desktop") at("MP-COMPAT-005", urlKey, launch("stdio-bridge", ["https://example.org/mcp"]));
     const pkg = s.packageRef;
     if (pkg?.isUnpinned) {
       const sep = pkg.manager === "docker" ? ":" : pkg.manager === "uvx" ? "==" : "@";
       const pinned = sanitizeUrl(pkg.name) + sep + "1.0.0";
-      emit("MP-REL-001", argsAt(arg => arg.includes(pkg.raw)), field("args",
+      emit("MP-REL-001", argsAt(arg => arg.includes(pkg.raw)), argsFix(
         s.args.map(arg => sanitizeUrl(arg.replace(pkg.raw, () => pinned)))), s);
     }
     if (remote ? !s.url?.trim() || !!s.command : !s.command?.trim() || !!s.url) {
-      at("MP-REL-002", remote ? urlKey : "command", remote ? urlFix : launch("node", ["server.js"]));
+      at("MP-REL-002", remote ? urlKey : commandKey, remote ? urlFix : launch("node", ["server.js"]));
     }
     const timeoutKey = ["tool_timeout_sec", "timeout", "timeoutSec", "startup_timeout_sec"].find(k => loc[k]);
     if (timeoutKey && (!Number.isFinite(s.timeoutSec) || s.timeoutSec! <= 0)) {
       at("MP-REL-004", timeoutKey, field(timeoutKey, 60));
     }
-    if (!s.enabled) at("MP-HYG-001", loc.disabled ? "disabled" : "enabled", disabled);
+    if (!s.enabled) at("MP-HYG-001", loc.isActive ? "isActive" : loc.disabled ? "disabled" : "enabled", disabled);
   }
 
   const byId = new Map(workspace.servers.map(s => [s.id, s]));
@@ -168,7 +190,7 @@ function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): Audi
   for (const overlap of workspace.capabilityOverlaps) {
     for (const id of overlap.serverIds) {
       const s = byId.get(id)!;
-      emit("MP-CONF-002", s, s.client === "codex-cli" ? "enabled = false" : '{"disabled":true}', s);
+      emit("MP-CONF-002", s, disableFix(s.client), s);
     }
   }
   return result.sort(order);

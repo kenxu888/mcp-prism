@@ -1,7 +1,10 @@
 export type Locale = "zh" | "en";
 export type Severity = "error" | "warning" | "info";
 export type AuditCategory = "security" | "compatibility" | "reliability" | "conflicts" | "hygiene";
-export type ClientFormat = "claude-desktop" | "claude-code" | "codex-cli" | "cursor" | "vscode" | "windsurf" | "cline";
+export type ClientFormat =
+  | "claude-desktop" | "claude-code" | "codex-cli" | "cursor" | "vscode" | "windsurf" | "cline"
+  | "antigravity" | "gemini-cli" | "opencode" | "zed" | "roo-code" | "trae" | "kiro" | "cherry-studio";
+export type UrlField = "url" | "serverUrl" | "httpUrl" | "baseUrl";
 export type TransportKind = "stdio" | "http" | "sse" | "unknown";
 export type CapabilityDomain = "shell" | "filesystem" | "database" | "network" | "browser" | "git" | "cloud" | "memory" | "other";
 export type RiskLevel = "high" | "medium" | "low";
@@ -74,7 +77,7 @@ export interface NormalizedMcpServer extends SourceLocation {
   cwd?: string;
   usesWindowsCmdWrapper: boolean;
   url?: string;
-  urlFieldUsed?: "url" | "serverUrl";
+  urlFieldUsed?: UrlField;
   headers: McpHeaderEntry[];
   envHttpHeaders: Record<string, string>;
   bearerTokenEnvVar?: string;

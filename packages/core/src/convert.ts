@@ -1,6 +1,9 @@
 import { needsWrapper, unwrap } from "./command.js";
 import { clientInfo, normalizeMcpWorkspace } from "./normalize.js";
-import { authEnvField, authHeader, authScheme, isPlain, sanitizeUrl, singleVariable } from "./security.js";
+import { commandFields, enabledFields, endpointField, inferRemoteTransport } from "./schema.js";
+import {
+  adaptBracedReferences, authEnvField, authHeader, authScheme, isPlain, sanitizeUrl, singleVariable, variableReference
+} from "./security.js";
 import type {
   ClientFormat, ConversionNote, ConversionResult, ConvertOptions, McpFileInput,
   NormalizedMcpServer, NormalizedMcpWorkspace
@@ -45,11 +48,6 @@ function envName(key: string): string {
   return key.replace(/\W/g, "_").replace(/^(?=\d)/, "_").toUpperCase() || "MCP_VALUE";
 }
 
-function variableReference(key: string, target: ClientFormat): string {
-  const prefix = target === "vscode" || target === "cursor" ? "{env:" : "{";
-  return "$" + prefix + key + "}";
-}
-
 function sameServer(a: NormalizedMcpServer, b: NormalizedMcpServer): boolean {
   const pairs = (entries: Array<{ key: string; value?: string }>) =>
     entries.map(e => [e.key, e.value]).sort();
@@ -60,7 +58,9 @@ function sameServer(a: NormalizedMcpServer, b: NormalizedMcpServer): boolean {
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 
-function launchFields(s: NormalizedMcpServer, options: ConvertOptions): Fields {
+function launchFields(
+  s: NormalizedMcpServer, target: ClientFormat, options: ConvertOptions, env: Pairs, interpolate: (value: string) => string
+): Fields {
   let { command, args } = s;
   if (options.platform === "posix") {
     ({ command, args } = unwrap(command, args));
@@ -68,10 +68,11 @@ function launchFields(s: NormalizedMcpServer, options: ConvertOptions): Fields {
     args = ["/c", command, ...args];
     command = "cmd";
   }
-  const fields: Fields = {};
-  if (command !== undefined) fields.command = command;
-  if (args.length) fields.args = args;
-  if (s.cwd !== undefined) fields.cwd = s.cwd;
+  const fields: Fields = command !== undefined
+    ? commandFields(target, interpolate(command), args.map(interpolate), env)
+    : {};
+  if (command === undefined) setPairs(fields, target === "opencode" ? "environment" : "env", env);
+  if (s.cwd !== undefined) fields.cwd = interpolate(s.cwd);
   return fields;
 }
 
@@ -131,23 +132,36 @@ export function convertMcpWorkspace(
     function note(message: string, messageZh: string, severity: ConversionNote["severity"] = "warning") {
       notes.push({ server: s.name, severity, message, messageZh });
     }
+    function interpolate(value: string): string {
+      return target === "opencode" || s.client === "opencode" ? adaptBracedReferences(value, target) : value;
+    }
     function adaptReference(value: string): string {
-      if (s.client === target || (vscode && value.includes("{input:"))) return value;
+      if ((s.client === target && target !== "opencode") || (vscode && value.includes("{input:"))) return value;
       const name = singleVariable(value);
-      if (!name) return value;
+      if (!name) return adaptBracedReferences(value, target);
       const prefix = value.startsWith(authScheme + " ") ? authScheme + " " : "";
       return prefix + variableReference(name, target);
     }
     const remote = s.transport === "http" || s.transport === "sse";
     const fields: Fields = {};
-    if (vscode || target === "claude-code" || (remote && (target === "cursor" || target === "cline"))) {
+    if (target === "opencode") {
+      fields.type = remote ? "remote" : "local";
+    } else if (target === "zed") {
+      fields.source = "custom";
+    } else if (target === "cherry-studio") {
+      fields.type = s.transport === "http" ? "streamableHttp" : remote ? "sse" : "stdio";
+    } else if (vscode || target === "claude-code" || (remote && (target === "cursor" || target === "cline"))) {
       if (s.transport !== "unknown") fields.type = s.transport;
     }
-    Object.assign(fields, launchFields(s, options));
     if (s.url !== undefined) {
       const url = options.redactSecrets ? sanitizeUrl(s.url) : s.url;
       if (url !== s.url) note("Replace masked URL fields before use.", "使用前请替换网址中已遮盖的字段。");
-      fields[target === "windsurf" ? "serverUrl" : "url"] = url;
+      fields[endpointField(target, s.transport)] = interpolate(url);
+      const inferred = target === "opencode" || (!fields.type && target !== "gemini-cli");
+      if (remote && inferred && inferRemoteTransport(url) !== s.transport && !(codex && s.transport === "sse")) {
+        note("The target infers transport from the URL. Verify the endpoint's HTTP or SSE support.",
+          "目标格式根据网址推断传输方式，请核实端点支持的 HTTP 或 SSE 协议。");
+      }
     }
     if (remote && target === "claude-desktop") {
       note("Claude Desktop may require a stdio bridge for remote servers.", "Claude 桌面版连接远程服务器可能需要 stdio 桥接。");
@@ -155,24 +169,24 @@ export function convertMcpWorkspace(
     if (codex && s.transport === "sse") {
       note("Codex expects streamable HTTP. Verify the endpoint.", "Codex 需要流式 HTTP，请检查端点。");
     }
-    if (!s.enabled) {
-      if (codex) fields.enabled = false;
-      else {
-        fields.disabled = true;
-        if (target !== "cline" && target !== "windsurf" && target !== "cursor") {
-          note("Verify the disabled state in the target client.", "请在目标客户端核实禁用状态。");
-        }
-      }
+    Object.assign(fields, enabledFields(target, s.enabled));
+    if (!s.enabled && (vscode || target === "claude-desktop" || target === "claude-code" || target === "gemini-cli")) {
+      note("Verify the disabled state in the target client.", "请在目标客户端核实禁用状态。");
     }
     if (s.autoApprove.length) {
-      if (target === "cline") fields.alwaysAllow = s.autoApprove;
-      else if (target === "windsurf") fields.autoApprove = s.autoApprove;
-      else note("Configure tool approvals separately in this client.", "请在该客户端单独配置工具审批。");
-    }
+      if (target === "cline" || target === "roo-code") fields.alwaysAllow = s.autoApprove;
+      else if (target === "windsurf" || target === "kiro") fields.autoApprove = s.autoApprove;
+      else if (target === "gemini-cli") {
+        if (s.autoApprove.includes("*")) fields.trust = true;
+        else note("Gemini trust cannot express a partial allowlist. Review tool approvals separately.",
+          "Gemini 的 trust 无法表达部分放行列表，请单独检查工具审批。");
+      } else note("Configure tool approvals separately in this client.", "请在该客户端单独配置工具审批。");
+    } else if (target === "gemini-cli" && s.client === target && s.locations?.trust) fields.trust = false;
     if (s.timeoutSec !== undefined && Number.isFinite(s.timeoutSec)) {
       if (codex) fields.tool_timeout_sec = s.timeoutSec;
-      else if (target === "cline" || target === "windsurf") fields.timeout = s.timeoutSec;
-      else note("This client may need a separate timeout setting.", "该客户端可能需要单独配置超时。", "info");
+      else if (["cline", "windsurf", "gemini-cli", "opencode", "roo-code", "cherry-studio"].includes(target)) {
+        fields.timeout = s.timeoutSec;
+      } else note("This client may need a separate timeout setting.", "该客户端可能需要单独配置超时。", "info");
     }
     if (s.envFile) {
       if (vscode || target === "cursor") fields.envFile = s.envFile;
@@ -188,19 +202,20 @@ export function convertMcpWorkspace(
       const redact = options.redactSecrets && e.isSensitiveKey && isPlain(e.value);
       if (redact) replaced = true;
       const reference = singleVariable(e.value ?? "");
-      if (codex && (redact || !e.hasValue || reference)) {
+      if (codex && (redact || !e.hasValue || reference === e.key)) {
         envVars.add(e.key);
-        if (reference && reference !== e.key) {
-          note("Set the forwarded variable under the server's environment key.", "请按服务器使用的环境变量名设置转发值。");
-        }
       } else {
+        if (codex && e.usesInterpolation) {
+          note("Codex forwards only matching variable names. Resolve the retained environment expression before launching.",
+            "Codex 仅支持同名变量转发，请在启动前解析保留的环境变量表达式。");
+        }
         env[e.key] = redact ? substitute(e.key) : adaptReference(e.value ?? "");
         envVars.delete(e.key);
       }
     }
     if (codex && envVars.size) fields.env_vars = [...envVars];
     if (!codex) for (const key of envVars) env[key] = variableReference(key, target);
-    setPairs(fields, "env", env);
+    Object.assign(fields, launchFields(s, target, options, env, interpolate));
 
     if (s.bearerTokenEnvVar) {
       if (codex) fields[authEnvField] = s.bearerTokenEnvVar;

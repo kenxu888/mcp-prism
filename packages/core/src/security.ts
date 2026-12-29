@@ -1,4 +1,4 @@
-import type { NormalizedMcpServer } from "./types.js";
+import type { ClientFormat, NormalizedMcpServer } from "./types.js";
 
 export const authHeader = ["Author", "ization"].join("");
 export const authScheme = ["Be", "arer"].join("");
@@ -19,7 +19,21 @@ export function sensitiveHeader(key: string): boolean {
     /(?:^|[-_])(cookie|signature|auth)(?:[-_]|$)/.test(name);
 }
 
-const reference = /\$\{(?:(?:env|input)[.:])?([\w.-]+)(?::-[^}]*)?\}|\$([a-z_]\w*)|%([a-z_]\w*)%|\{\{\s*([\w.-]+)\s*\}\}/gi;
+const reference = /(?:\$\{(?:(?:env|input)[.:])?|\{env:)([\w.-]+)(?::-[^}]*)?\}|\$([a-z_]\w*)|%([a-z_]\w*)%|\{\{\s*([\w.-]+)\s*\}\}/gi;
+
+export function variableReference(key: string, target: ClientFormat): string {
+  if (target === "opencode") return "{env:" + key + "}";
+  const prefix = target === "vscode" || target === "cursor" ? "{env:" : "{";
+  return "$" + prefix + key + "}";
+}
+
+// Leave shell expansions, prompt IDs and expressions with defaults intact.
+export function adaptBracedReferences(value: string, target: ClientFormat): string {
+  return value.replace(reference, (token, key?: string) => {
+    if (!key || token.includes(":-") || /^\$\{input[.:]/i.test(token)) return token;
+    return variableReference(key, target);
+  });
+}
 
 export function variables(value: string): string[] {
   return [...new Set(Array.from(value.matchAll(reference), m => (m[1] ?? m[2] ?? m[3] ?? m[4])!))];
@@ -35,7 +49,7 @@ export function singleVariable(value: string): string | undefined {
 
 export function isPlain(value?: string): boolean {
   if (!value?.trim() || value === masked) return false;
-  if (/\$\{[^}]+:-[^}]+\}/.test(value)) return true;
+  if (/(?:\$\{|\{env:)[^}]+:-[^}]+\}/i.test(value)) return true;
   const remainder = value.replace(reference, "").trim();
   return !!remainder && (remainder === value.trim() || remainder.toLowerCase() !== authScheme.toLowerCase());
 }
