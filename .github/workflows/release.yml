@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-native:
+    name: SEA / ${{ matrix.target }}
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: win-x64, ext: zip }
+          - { os: macos-latest, target: macos-arm64, ext: tar.gz }
+          - { os: macos-15-intel, target: macos-x64, ext: tar.gz }
+          - { os: ubuntu-latest, target: linux-x64, ext: tar.gz }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+        env:
+          npm_config_replace_registry_host: always
+      - run: npm run build
+      - run: npm run package:sea -- --platform-id ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-prism-${{ matrix.target }}
+          path: dist/release/mcp-prism-${{ matrix.target }}.${{ matrix.ext }}
+          if-no-files-found: error
+          compression-level: 0
+
+  build-portable:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          npm_config_replace_registry_host: always
+      - run: npm run build
+      - run: npm run test:release
+      - run: npm run package:portable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-prism-portable
+          path: dist/release/mcp-prism-portable.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [build-native, build-portable]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mcp-prism-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify all five archives and write checksums
+        run: |
+          for file in win-x64.zip macos-arm64.tar.gz macos-x64.tar.gz linux-x64.tar.gz portable.zip; do
+            test -s "release-assets/mcp-prism-$file"
+          done
+          node scripts/checksums.mjs release-assets
+          (cd release-assets && sha256sum --check SHA256SUMS.txt)
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --generate-notes
+          fi
