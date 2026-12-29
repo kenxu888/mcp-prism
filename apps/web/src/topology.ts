@@ -55,10 +55,12 @@ export function renderGraph(graph: McpTopologyGraph, state: State, standalone = 
   const colors = dark ? ["#71caff", "#b6a0ff", "#52e0cc"] : ["#147cea", "#7651ec", "#009a89"];
   const hot = dark ? "#ff708e" : "#df3458";
   const layers = [0, 1, 2].map(i => graph.nodes.filter(n => n.layer === i));
-  const height = 72 + Math.max(4, ...layers.map(group => group.length)) * 78;
+  const rows = Math.max(4, ...layers.map(group => group.length));
+  const rowsHeight = rows * 66;
+  const height = 72 + rowsHeight;
   const pos = new Map<string, { x: number; y: number; node: TopologyNode }>();
   layers.forEach((group, i) => group.forEach((node, row) => {
-    const y = 48 + (height - 66) * (row + .5) / group.length;
+    const y = 48 + rowsHeight * (row + .5) / group.length;
     pos.set(node.id, { x: 116 + i * 304, y: Math.round(y), node });
   }));
   const { node, lit, visible } = selection(graph, standalone ? undefined : state.selected);
@@ -80,16 +82,16 @@ export function renderGraph(graph: McpTopologyGraph, state: State, standalone = 
     const action = standalone ? "" : `role="button" tabindex="0" aria-pressed="${selected}" aria-label="${xml(n.label)}" data-action="node" data-value="${xml(n.id)}"`;
     return `<g class="vertex" ${action} transform="translate(${x} ${y})" opacity="${node && !visible.has(n.id) ? 0.62 : 1}">
       <title>${xml(n.label)}</title>
-      ${conflict ? `<rect class="halo" x="-98" y="-32" width="196" height="64" rx="20" fill="none" stroke="${hot}" stroke-width="5" filter="url(#glow)"/>` : ""}
-      <rect x="-95" y="-29" width="190" height="58" rx="17" fill="url(#prismNode)" stroke="${color}" stroke-opacity="${selected || conflict ? 1 : .52}" stroke-width="${selected ? 3 : 1.3}"/>
-      <path d="M-89 -16q2 -10 15 -10H74q13 0 15 10" stroke="#fff" opacity=".55" fill="none"/>
+      ${conflict ? `<rect class="halo" x="-98" y="-29" width="196" height="58" rx="19" fill="none" stroke="${hot}" stroke-width="5" filter="url(#glow)"/>` : ""}
+      <rect x="-95" y="-26" width="190" height="52" rx="16" fill="url(#prismNode)" stroke="${color}" stroke-opacity="${selected || conflict ? 1 : .52}" stroke-width="${selected ? 3 : 1.3}"/>
+      <path d="M-89 -13q2 -10 15 -10H74q13 0 15 10" stroke="#fff" opacity=".55" fill="none"/>
       <path d="M-76 -10l10 16h-20Z" fill="${color}"/><path d="M-76 -10v12l10 4Z" fill="#fff" opacity=".55"/>
-      <text x="-57" y="-3" font-size="15" font-weight="650" fill="${ink}">${xml(short(n.label))}</text>
-      <text x="-57" y="16" font-size="12" fill="${muted}">${xml(subtitle(n, l))}</text>
+      <text x="-57" y="-4" font-size="15" font-weight="650" fill="${ink}">${xml(short(n.label))}</text>
+      <text x="-57" y="14" font-size="12" fill="${muted}">${xml(subtitle(n, l))}</text>
     </g>`;
   }).join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" class="graph" viewBox="0 0 840 ${height}" width="${standalone ? "840" : zoom + "%"}" ${standalone ? `height="${height}"` : ""}
-    font-family="system-ui, sans-serif" aria-label="${t(l, "权限拓扑", "Topology")}">
+    ${!standalone && rows <= 9 ? 'data-fit="true"' : ""} font-family="system-ui, sans-serif" aria-label="${t(l, "权限拓扑", "Topology")}">
     <defs>
       <linearGradient id="danger" gradientUnits="userSpaceOnUse" x1="210" x2="630"><stop stop-color="${hot}"/><stop offset=".27" stop-color="#ff9d45"/><stop offset=".72" stop-color="${hot}"/><stop offset="1" stop-color="#ff9d45"/></linearGradient>
       <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="210" x2="630"><stop stop-color="${colors[0]}"/><stop offset=".5" stop-color="${colors[1]}"/><stop offset="1" stop-color="${colors[2]}"/></linearGradient>

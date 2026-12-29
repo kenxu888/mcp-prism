@@ -6,7 +6,7 @@ import { button, clientIcon, editor, emblem, esc, icon, select, t } from "./html
 import { analyze, client, presets, views, type State, type View } from "./state.js";
 import { renderTopology } from "./topology.js";
 
-export const WEB_VERSION = "0.1.0";
+export const WEB_VERSION = "0.2.0";
 export * from "./state.js";
 export { renderAudit, renderConvert, renderTopology, renderDiff };
 export { renderGraph } from "./topology.js";
@@ -34,7 +34,7 @@ export function studioFiles(state: State, report: AnalysisReport) {
   return `<div class="tabs" role="group" aria-label="${t(l, "配置文件", "Configuration files")}">
       ${report.workspace.files.map(({ format, path }, i) =>
         `<button data-action="file" data-value="${i}" title="${esc(path)}" aria-pressed="${i === active}">
-        ${clientIcon(format)}${client(format).label}</button>`).join("")}
+        ${clientIcon(format)}${esc(client(format).label)}</button>`).join("")}
     </div>
     <div class="file-row">${icon("file")}<code title="${esc(files[active]!.path)}">${esc(files[active]!.path)}</code>
     ${button("rename", "edit", t(l, "重命名", "Rename"))}
