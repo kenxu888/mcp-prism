@@ -1,0 +1,35 @@
+{
+  "name": "mcp-prism",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency MCP multi-client config converter (Claude, Codex TOML, Cursor, VS Code, Windsurf, Cline), security & Windows npx auditor, topology visualizer & diff toolkit",
+  "license": "MIT",
+  "homepage": "https://kenxu888.github.io/mcp-prism/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kenxu888/mcp-prism.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kenxu888/mcp-prism/issues"
+  },
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "npm run -w @mcp-prism/core build && npm run --workspaces --if-present typecheck",
+    "test": "npm run -w @mcp-prism/core build && npm run --workspaces --if-present test",
+    "build": "npm run -w @mcp-prism/core build && npm run --workspaces --if-present build",
+    "check:bundle": "npm run -w @mcp-prism/core build && npm run -w @mcp-prism/action build && git diff --exit-code packages/action/dist/action.cjs",
+    "build:standalone": "node scripts/build-standalone.mjs",
+    "package:portable": "node scripts/package-release.mjs --target portable",
+    "package:sea": "node scripts/package-release.mjs --target sea",
+    "test:release": "node scripts/run-release-tests.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

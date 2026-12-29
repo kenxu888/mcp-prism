@@ -1,0 +1,23 @@
+{
+  "name": "@mcp-prism/action",
+  "version": "0.1.0",
+  "description": "GitHub Action for MCP configuration security & reliability auditing, cross-client conflict detection, Mermaid topology & Job Summary reporting",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@mcp-prism/core": "0.1.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json && node scripts/bundle.mjs",
+    "test": "vitest run --configLoader native"
+  }
+}

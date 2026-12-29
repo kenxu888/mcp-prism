@@ -1,0 +1,17 @@
+{
+  "name": "@mcp-prism/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-backend iOS 27 Volumetric Liquid Glass static web workbench for MCP multi-client conversion, security auditing, topology visualization, and diffing",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@mcp-prism/core": "0.1.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/preview.mjs",
+    "test": "vitest run --configLoader native"
+  }
+}

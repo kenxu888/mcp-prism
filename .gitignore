@@ -1,0 +1,13 @@
+node_modules/
+dist/
+!packages/action/dist/
+packages/action/dist/*
+!packages/action/dist/action.cjs
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+HANDOFF.md
