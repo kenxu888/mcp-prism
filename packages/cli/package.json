@@ -1,7 +1,7 @@
 {
   "name": "@mcp-prism/cli",
-  "version": "0.1.0",
-  "description": "CLI for MCP config auditing, 7-client format conversion & merging, topology export, diffing, and local Liquid Glass UI workbench",
+  "version": "0.2.0",
+  "description": "CLI for MCP config auditing, 15-client format conversion & merging, topology export, diffing, and local Liquid Glass UI workbench",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -16,7 +16,7 @@
     }
   },
   "dependencies": {
-    "@mcp-prism/core": "0.1.0"
+    "@mcp-prism/core": "0.2.0"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

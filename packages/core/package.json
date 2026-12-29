@@ -1,7 +1,7 @@
 {
   "name": "@mcp-prism/core",
-  "version": "0.1.0",
-  "description": "Zero-dependency MCP multi-client config parser/converter (JSON/JSONC/TOML), 22-rule security & Windows npx auditor, topology builder, diff engine, and formatters",
+  "version": "0.2.0",
+  "description": "Zero-dependency 15-client MCP config parser/converter (JSON/JSONC/TOML), 22-rule security & Windows npx auditor, topology builder, diff engine, and formatters",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
