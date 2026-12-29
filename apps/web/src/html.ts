@@ -42,8 +42,12 @@ const paths = {
   cross: "M6 6l12 12M6 18 18 6"
 };
 export type Icon = keyof typeof paths;
+function glyph(path: string): string {
+  return `<svg class="icon" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+}
+
 export function icon(name: Icon): string {
-  return `<svg class="icon" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+  return glyph(paths[name]);
 }
 
 export function emblem(): string {
@@ -64,12 +68,26 @@ export function emblem(): string {
   </svg>`;
 }
 
+const clientGlyphs: Record<ClientFormat, string> = {
+  "claude-desktop": paths.sun,
+  "claude-code": paths.terminal,
+  "codex-cli": paths.code,
+  cursor: paths.cube,
+  vscode: "M3 7l3-2 11 10V3l4 2v14l-4 2L3 7Zm0 10 3 2 11-10V3L3 17Z",
+  windsurf: "M2 7v7a4 4 0 0 0 8 0v-4a4 4 0 0 1 8 0v7M6 7v7m8-4v7a4 4 0 0 0 8 0V7",
+  cline: "M4 7h16v12H4zM12 7V3m-2 0h4M8 12v2m8-2v2M2 11v4m20-4v4",
+  antigravity: "M2 17C8 17 8 4 12 4s4 13 10 13M8 20q4-4 8 0",
+  "gemini-cli": "M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z",
+  opencode: "M3 3h18v18H3zM8 8h8v8H8zM8 13h8",
+  zed: "M3 8V3h15L6 15h7M21 16v5H6L18 9h-7",
+  "roo-code": "M3 20q5 0 8-9L8 3l6 5 3-5 1 6 4 3-6 1-2 5 3 3H9l2-4",
+  trae: "M3 4h18v5h-6v9l-3 3-3-3V9H3zM12 9v6",
+  kiro: "M4 20V11a8 8 0 0 1 16 0v9l-4-3-4 4-4-4zM9 10v2m6-2v2",
+  "cherry-studio": "M9 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM22 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM6 13.5Q12 10 13 3q-1 7 5 10.5M13 3q6-1 8 4-6 1-8-4Z"
+};
+
 export function clientIcon(id: ClientFormat) {
-  const glyph: Record<ClientFormat, Icon> = {
-    "claude-desktop": "sun", "claude-code": "terminal", "codex-cli": "code",
-    cursor: "cube", vscode: "code", windsurf: "audit", cline: "client"
-  };
-  return `<span class="client-mark ${id}">${icon(glyph[id])}</span>`;
+  return `<span class="client-mark ${esc(id)}">${glyph(clientGlyphs[id])}</span>`;
 }
 
 export function button(action: string, name: Icon, label: string, type = "tool", value = "") {

@@ -1,16 +1,17 @@
-import { CLIENT_FORMATS, analyzeMcp, convertMcpWorkspace, diffMcpConfigs } from "@mcp-prism/core";
+import { CLIENT_FORMATS, analyzeMcp, convertMcpWorkspace, detectClientFormat, diffMcpConfigs } from "@mcp-prism/core";
 import type {
   AuditCategory, ClientFormat, Locale, McpFileInput, Severity, TargetPlatform
 } from "@mcp-prism/core";
 
 export type View = "audit" | "convert" | "topology" | "diff";
 export type Side = "base" | "head";
-export type Preset = "conflict" | "windows" | "hardening";
+export type Preset = "conflict" | "windows" | "hardening" | "zed_cherry";
 export type Localized = Record<Locale, string>;
 export const presets: Record<Preset, Localized> = {
   conflict: { zh: "多端混用排错", en: "Multi-Client Conflict" },
   windows: { zh: "Windows 排错与加固", en: "Windows Fix" },
-  hardening: { zh: "安全加固对比", en: "Hardening Diff" }
+  hardening: { zh: "安全加固对比", en: "Hardening Diff" },
+  zed_cherry: { zh: "Zed + Antigravity + Cherry", en: "Zed · Antigravity · Cherry" }
 };
 export const views: Record<View, Localized> = {
   audit: { zh: "体检诊断", en: "Audit" },
@@ -24,7 +25,7 @@ export const isConfig = (path: string) => /\.(?:jsonc?|toml)$/i.test(path);
 export const targetName = (target: ClientFormat) => basename(client(target).defaultPath);
 
 function json(path: string, servers: Record<string, unknown>): McpFileInput {
-  const root = /vs ?code/i.test(path) ? "servers" : "mcpServers";
+  const root = client(detectClientFormat(path, {}, "json")).rootKey;
   return { path, content: JSON.stringify({ [root]: servers }, null, 2) };
 }
 
@@ -40,10 +41,10 @@ export function presetFiles(preset: Preset): McpFileInput[] {
         "git-tools": { command: "python", args: ["git_server.py"] },
         memory: { command: "node", args: ["./memory.js"] }
       }),
-      json(".cursor/mcp.json", {
-        filesystem: { command: "node", args: ["./filesystem.js", "./docs"] },
-        "cloud-search": { url: "https://example.org/mcp" },
-        browser: { command: "node", args: ["./playwright.js"] }
+      json("opencode.json", {
+        filesystem: { type: "local", command: ["node", "./filesystem.js", "./docs"], environment: { LOG_LEVEL: "info" } },
+        "cloud-search": { type: "remote", url: "https://example.org/search/mcp" },
+        browser: { type: "local", command: ["node", "./playwright.js"] }
       }),
       { path: "~/.codex/config.toml", content: `[mcp_servers.sqlite]
 command = "python"
@@ -51,7 +52,10 @@ args = ["sqlite.py", "./catalog.db"]
 
 [mcp_servers.shell]
 command = "node"
-args = ["./terminal.js"]` }
+args = ["./terminal.js"]` },
+      json("~/.gemini/settings.json", {
+        research: { httpUrl: "https://example.org/research/mcp", trust: true }
+      })
     ];
     case "windows": return [
       json(".vscode/mcp.json", {
@@ -73,6 +77,17 @@ args = ["./terminal.js"]` }
       json("head/.mcp.json", {
         files: { command: "node", args: ["./files.js", "./docs"], env: { DEMO_SECRET: "${DEMO_SECRET}" } },
         memory: { command: "node", args: ["./memory.js"] }
+      })
+    ];
+    case "zed_cherry": return [
+      json(".zed/settings.json", {
+        notes: { source: "custom", command: { path: "node", args: ["./notes.js", "./docs"], env: { LANG: "en_US.UTF-8" } } }
+      }),
+      json("~/.gemini/antigravity/mcp_config.json", {
+        search: { serverUrl: "https://example.org/search/mcp" }
+      }),
+      json("cherry_studio_mcp.json", {
+        archive: { type: "streamableHttp", isActive: false, baseUrl: "https://example.org/archive/mcp" }
       })
     ];
   }

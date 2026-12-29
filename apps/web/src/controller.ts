@@ -21,36 +21,6 @@ function download(filename: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function syncEditor(area: HTMLTextAreaElement) {
-  const box = area.closest(".editor")!;
-  const paint = box.querySelector<HTMLElement>(".paint")!;
-  const gutter = box.querySelector<HTMLElement>(".gutter")!;
-  paint.style.width = area.clientWidth + "px";
-  paint.style.height = gutter.style.height = area.clientHeight + "px";
-  paint.scrollLeft = area.scrollLeft;
-  gutter.scrollTop = paint.scrollTop = area.scrollTop;
-  box.querySelector<HTMLElement>(".scroll-hint")!.hidden =
-    area.scrollWidth <= area.clientWidth + area.scrollLeft + 2;
-}
-
-function updateEditor(area: HTMLTextAreaElement, toml: boolean) {
-  const box = area.closest(".editor")!;
-  box.querySelector(".paint")!.innerHTML = highlight(area.value, toml) + "\n";
-  box.querySelector(".gutter")!.textContent = lineNumbers(area.value);
-  syncEditor(area);
-}
-
-function jumpToLine(area: HTMLTextAreaElement, line: number) {
-  const lines = area.value.split("\n");
-  const start = lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0);
-  area.focus({ preventScroll: true });
-  area.setSelectionRange(start, start + (lines[line - 1]?.length ?? 0));
-  area.scrollTop = Math.max(0, (line - 3) * parseFloat(getComputedStyle(area).lineHeight));
-  area.scrollLeft = 0;
-  syncEditor(area);
-  area.scrollIntoView({ block: "nearest" });
-}
-
 export function mount(root: HTMLElement, initial?: unknown) {
   const state = createState(initial);
   let report = analyze(state);
@@ -65,6 +35,49 @@ export function mount(root: HTMLElement, initial?: unknown) {
   };
   const local = (zh: string, en: string) => t(state.locale, zh, en);
   const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Keep live measurements on stylesheet rules so DOM elements never acquire inline styles.
+  const sheet = "adoptedStyleSheets" in document ? new CSSStyleSheet() : undefined;
+  function rule(selector: string) {
+    if (!sheet) return;
+    const index = sheet.insertRule(selector + " {}", sheet.cssRules.length);
+    return (sheet.cssRules[index] as CSSStyleRule).style;
+  }
+  const surface = rule("#app");
+  const editors = new Map(["input", "output", "base", "head"].map(id =>
+    [id, rule(`[data-editor="${id}"]`)] as const));
+  if (sheet) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+
+  function syncEditor(area: HTMLTextAreaElement) {
+    const box = area.closest(".editor")!;
+    const paint = box.querySelector<HTMLElement>(".paint")!;
+    const gutter = box.querySelector<HTMLElement>(".gutter")!;
+    const layout = editors.get(area.dataset.field!);
+    layout?.setProperty("--paint-width", area.clientWidth + "px");
+    layout?.setProperty("--paint-height", area.clientHeight + "px");
+    paint.scrollLeft = area.scrollLeft;
+    gutter.scrollTop = paint.scrollTop = area.scrollTop;
+    box.querySelector<HTMLElement>(".scroll-hint")!.hidden =
+      area.scrollWidth <= area.clientWidth + area.scrollLeft + 2;
+  }
+
+  function updateEditor(area: HTMLTextAreaElement, toml: boolean) {
+    const box = area.closest(".editor")!;
+    box.querySelector(".paint")!.innerHTML = highlight(area.value, toml) + "\n";
+    box.querySelector(".gutter")!.textContent = lineNumbers(area.value);
+    syncEditor(area);
+  }
+
+  function jumpToLine(area: HTMLTextAreaElement, line: number) {
+    const lines = area.value.split("\n");
+    const start = lines.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0);
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(start, start + (lines[line - 1]?.length ?? 0));
+    area.scrollTop = Math.max(0, (line - 3) * parseFloat(getComputedStyle(area).lineHeight));
+    area.scrollLeft = 0;
+    syncEditor(area);
+    area.scrollIntoView({ block: "nearest" });
+  }
 
   function toast(message: string) {
     const element = document.getElementById("toast")!;
@@ -104,7 +117,7 @@ export function mount(root: HTMLElement, initial?: unknown) {
     document.documentElement.dataset.theme = state.theme;
     document.documentElement.lang = local("zh-CN", "en");
     document.title = "MCP Prism · " + local("配置工作台", "Workbench");
-    if (state.view === "topology") root.style.setProperty("--graph-min-width", 6.2 * state.zoom + "px");
+    if (state.view === "topology") surface?.setProperty("--graph-zoom", String(state.zoom / 100));
     report = analyze(state);
     root.innerHTML = renderApp(state, report);
     root.querySelectorAll<HTMLElement>(".canvas, .editor textarea").forEach(el => {
@@ -350,8 +363,8 @@ export function mount(root: HTMLElement, initial?: unknown) {
     } else if (!frame && event.pointerType !== "touch" && !prefersReducedMotion()) {
       frame = window.requestAnimationFrame(() => {
         frame = 0;
-        root.style.setProperty("--mx", 100 * event.clientX / window.innerWidth + "%");
-        root.style.setProperty("--my", 100 * event.clientY / window.innerHeight + "%");
+        surface?.setProperty("--mx", 100 * event.clientX / window.innerWidth + "%");
+        surface?.setProperty("--my", 100 * event.clientY / window.innerHeight + "%");
       });
     }
   });

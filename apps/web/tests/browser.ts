@@ -1,9 +1,8 @@
-import { runInNewContext } from "node:vm";
 import { vi } from "vitest";
 
 function textarea(field: string) {
-  const paint = { style: {}, scrollTop: 0, scrollLeft: 0, innerHTML: "" };
-  const gutter = { style: {}, scrollTop: 0, textContent: "" };
+  const paint = { scrollTop: 0, scrollLeft: 0, innerHTML: "" };
+  const gutter = { scrollTop: 0, textContent: "" };
   const hint = { hidden: true };
   const parts = { ".paint": paint, ".gutter": gutter, ".scroll-hint": hint };
   const box = { querySelector: (key: keyof typeof parts) => parts[key] };
@@ -16,7 +15,7 @@ function textarea(field: string) {
 
 export function browserDom() {
   const events: Record<string, (event: any) => void> = {};
-  const input = textarea("input");
+  const input = textarea("input"), output = textarea("output");
   const base = textarea("base"), head = textarea("head");
   const canvas = { scrollLeft: 0, scrollTop: 0, setPointerCapture: vi.fn() };
   const inspector = { scrollIntoView: vi.fn() };
@@ -24,20 +23,29 @@ export function browserDom() {
     "#findings": { innerHTML: "" }, "#comparison": { innerHTML: "" } };
   const picker = { click: vi.fn() };
   const style = { setProperty: vi.fn() };
+  class CSSStyleSheet {
+    cssRules: { style: typeof style }[] = [];
+    insertRule(selector: string, index: number) {
+      this.cssRules.splice(index, 0, { style: selector.startsWith("#app ") ? style : { setProperty: vi.fn() } });
+      return index;
+    }
+  }
   let markup = "";
   const root = {
     addEventListener(key: string, fn: typeof events[string]) { events[key] = fn; },
     get innerHTML() { return markup; },
     set innerHTML(value: string) {
       markup = value;
-      for (const area of [input, head, base]) {
+      for (const area of [input, output, head, base]) {
         const text = value.match(new RegExp('<textarea[^>]*data-field="' + area.dataset.field + '"[^>]*>\\n([\\s\\S]*?)</textarea>'));
-        if (text) area.value = text[1]!.replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+        if (text) area.value = text[1]!.replaceAll("&quot;", '"').replaceAll("&#39;", "'")
+          .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
       }
     },
     classList: { add: vi.fn(), remove: vi.fn() },
     querySelectorAll(key: string) {
-      if (key === ".editor textarea") return markup.includes('data-view="diff"') ? [base, head] : [input];
+      if (key === ".editor textarea") return markup.includes('data-view="diff"') ? [base, head] :
+        markup.includes('data-view="convert"') ? [input, output] : [input];
       return [];
     },
     querySelector(key: string) {
@@ -45,12 +53,12 @@ export function browserDom() {
       if (key === '[data-field="input"]') return input;
       if (key === "#picker") return picker;
       return panels[key as keyof typeof panels] ?? null;
-    },
-    style
+    }
   };
   const link = { download: "", href: "", click: vi.fn() };
   const toast = { textContent: "" };
   const document = {
+    adoptedStyleSheets: [] as CSSStyleSheet[],
     documentElement: { dataset: { theme: "" }, lang: "" },
     getElementById: (id: string) => id === "app" ? root : toast,
     createElement: () => link
@@ -80,16 +88,19 @@ export function browserDom() {
   const change = (field: string, value: string | boolean) =>
     events.change!({ target: { dataset: { field }, value, checked: Boolean(value) } });
   return {
-    root, document, window, input, head, base, panels, events, canvas, inspector, picker, style, link, urls, clipboard, toast, click, change,
-    globals: { document, window, navigator: { clipboard }, URL: LocalURL, Blob, setTimeout, getComputedStyle: () => ({ lineHeight: "23px" }) },
+    root, document, window, input, output, head, base, panels, events, canvas, inspector, picker, style, link, urls, clipboard, toast, click, change,
+    globals: { document, window, navigator: { clipboard }, URL: LocalURL, CSSStyleSheet, getComputedStyle: () => ({ lineHeight: "23px" }) },
     copied: () => clipboard.writeText.mock.calls.at(-1)![0],
     download: () => urls.createObjectURL.mock.calls.at(-1)![0].text()
   };
 }
 
 // Exercise the shipped IIFE, including entry.js, via the DOM events used by the controller.
-export function browser(bundle: string, initial?: unknown) {
+export async function browser(initial?: unknown) {
   const dom = browserDom();
-  runInNewContext(bundle, { ...dom.globals, __MCP_PRISM_INITIAL__: initial });
+  vi.resetModules();
+  for (const [key, value] of Object.entries(dom.globals)) vi.stubGlobal(key, value);
+  vi.stubGlobal("__MCP_PRISM_INITIAL__", initial);
+  await vi.importActual("../dist/app.js");
   return dom;
 }
