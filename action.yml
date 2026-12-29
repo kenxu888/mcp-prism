@@ -1,0 +1,85 @@
+name: MCP Prism
+description: Audit MCP client configs (Claude, Codex TOML, Cursor, VS Code, Windsurf, Cline) for security risks, Windows npx compatibility, and conflicts.
+branding:
+  icon: shield
+  color: blue
+inputs:
+  files:
+    description: Comma/newline-separated MCP config files or directories
+    required: false
+  base-files:
+    description: Optional baseline MCP files or directories for Diff comparison
+    required: false
+  platform:
+    description: Target platform
+    required: false
+    default: auto
+  locale:
+    description: Report locale
+    required: false
+    default: en
+  min-severity:
+    description: Minimum finding severity
+    required: false
+    default: info
+  fail-on:
+    description: Severity that fails the action
+    required: false
+    default: error
+  ignore-rules:
+    description: Comma/newline-separated rule IDs to suppress
+    required: false
+  include-mermaid:
+    description: Include Mermaid topology in Markdown
+    required: false
+    default: "true"
+  max-findings:
+    description: Maximum findings in Markdown
+    required: false
+    default: "40"
+  write-summary:
+    description: Write the GitHub Job Summary
+    required: false
+    default: "true"
+  annotate:
+    description: Emit workflow annotations
+    required: false
+    default: "true"
+  comment-pr:
+    description: Update an idempotent pull request comment
+    required: false
+    default: "false"
+  github-token:
+    description: GitHub token used for pull request comments
+    required: false
+  working-directory:
+    description: Optional base directory inside the workspace
+    required: false
+outputs:
+  score:
+    description: Audit score from 0 to 100
+  grade:
+    description: Audit grade
+  server-count:
+    description: Number of MCP servers
+  high-risk-count:
+    description: Number of high-risk servers
+  conflict-count:
+    description: Number of server conflicts
+  error-count:
+    description: Number of error findings
+  warning-count:
+    description: Number of warning findings
+  info-count:
+    description: Number of info findings
+  passed:
+    description: Whether the configured fail-on threshold passed
+  score-delta:
+    description: Score difference from base-files
+  report-json-path:
+    description: Path to the JSON report
+  report-markdown-path:
+    description: Path to the Markdown report
+runs:
+  using: node20
+  main: packages/action/dist/action.cjs
