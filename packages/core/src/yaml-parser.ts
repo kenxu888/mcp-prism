@@ -58,12 +58,20 @@ class YamlScanner extends Scanner {
     this.fail("Unclosed YAML string");
   }
 
+  private plainKey(flow: boolean): void {
+    while (this.char && !/[\n#{}\[\]]/.test(this.char) && !(flow && this.char === ",")) {
+      if (this.char === ":" && (/\s|^$/.test(this.text[this.pos + 1] ?? "") ||
+          (flow && /[{\["']/.test(this.text[this.pos + 1] ?? "")))) break;
+      this.advance();
+    }
+  }
+
   private key(table: Table, flow: boolean): string {
     let key: string;
     if (/['"]/.test(this.char)) key = this.quoted();
     else {
       const start = this.pos;
-      while (this.char && !/[:\n#{}\[\]]/.test(this.char) && !(flow && this.char === ",")) this.advance();
+      this.plainKey(flow);
       key = this.text.slice(start, this.pos).trim();
       if (!key) this.fail("Expected YAML key");
     }
@@ -125,6 +133,51 @@ class YamlScanner extends Scanner {
     return scalar(raw);
   }
 
+  private documentEnd(): boolean {
+    return this.indent === 0 && this.text.startsWith("...", this.pos) && /\s|^$/.test(this.text[this.pos + 3] ?? "");
+  }
+
+  private blockScalar(parent: number): string {
+    const folded = this.advance() === ">";
+    const chomp = this.take("-") ? "strip" : this.take("+") ? "keep" : "clip";
+    this.space();
+    if (this.take("#")) this.skipLine();
+    if (this.char) this.expect("\n");
+
+    // Read raw lines here: comments and extra indentation are scalar content.
+    let margin: number | undefined;
+    let result = "";
+    let breaks = 0;
+    let previousIndented = false;
+    while (this.char) {
+      const start = this.pos;
+      while (this.take(" ")) continue;
+      const spaces = this.pos - start;
+      if (this.take("\n")) {
+        breaks++;
+        continue;
+      }
+      if (!this.char) break;
+      if (spaces <= parent) {
+        this.pos = start;
+        break;
+      }
+      margin ??= spaces;
+      if (spaces < margin) this.fail("Invalid block scalar indentation");
+      const indented = spaces > margin;
+      if (folded && result && !previousIndented && !indented) {
+        result += breaks === 1 ? " " : "\n".repeat(breaks - 1);
+      } else result += "\n".repeat(breaks);
+      this.skipLine();
+      result += this.text.slice(start + margin, this.pos);
+      previousIndented = indented;
+      breaks = this.take("\n") ? 1 : 0;
+    }
+    this.next();
+    if (chomp === "keep") return result + "\n".repeat(breaks);
+    return chomp === "clip" && result && breaks ? result + "\n" : result;
+  }
+
   private dash(): boolean {
     return this.char === "-" && /\s|^$/.test(this.text[this.pos + 1] ?? "");
   }
@@ -135,7 +188,7 @@ class YamlScanner extends Scanner {
     const sequence = this.dash();
     const table: Table = Object.create(null);
     const items: unknown[] = [];
-    while (this.char && this.indent >= indent) {
+    while (this.char && this.indent >= indent && !this.documentEnd()) {
       if (this.indent !== indent) this.fail("Unexpected indentation");
       if (indentless && !this.dash()) break;
       if (this.dash() !== sequence) this.fail("Mixed mapping and sequence");
@@ -153,6 +206,8 @@ class YamlScanner extends Scanner {
         // YAML permits a sequence at the same indentation as its parent key.
         const sameLevel = !sequence && this.indent === indent && this.dash();
         value = this.char && (this.indent > indent || sameLevel) ? this.block(child, depth + 1, sameLevel) : null;
+      } else if (this.char === "|" || this.char === ">") {
+        value = this.blockScalar(indent);
       } else if (sequence && this.startsMapping()) {
         this.indent = indent + this.pos - start;
         value = this.block(child, depth + 1);
@@ -172,7 +227,7 @@ class YamlScanner extends Scanner {
       this.quoted();
       this.space();
     } else {
-      while (this.char && !/[:\n#{}\[\]]/.test(this.char)) this.advance();
+      this.plainKey(false);
     }
     const mapping = this.char === ":" && /\s|^$/.test(this.text[this.pos + 1] ?? "");
     this.pos = start;
@@ -186,6 +241,10 @@ class YamlScanner extends Scanner {
       const flow = this.char === "{";
       const data = flow ? this.value("", 0) : this.block("", 0);
       if (flow) this.endLine();
+      if (this.documentEnd()) {
+        this.expect("...");
+        this.endLine();
+      }
       if (this.char) this.fail("Unexpected indentation");
       if (!isRecord(data)) this.fail("Expected a YAML mapping", 1);
       this.result.data = data;

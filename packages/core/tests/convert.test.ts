@@ -3,7 +3,7 @@ import { convertMcpConfigs, convertMcpWorkspace, mergeMcpConfigs } from "../src/
 import { CLIENT_FORMATS, normalizeMcpWorkspace } from "../src/normalize.js";
 import { parseYaml } from "../src/yaml-parser.js";
 import { parseToml } from "../src/toml-parser.js";
-import { config, headerKey, one, otherValue, placeholder, withQuery } from "./fixtures.js";
+import { config, gooseConfig, headerKey, one, otherValue, placeholder, withQuery } from "./fixtures.js";
 
 const local = { command: "node", args: ["my tool.js", 'say "hello"', "a\nb"], cwd: "D:\\data", env: { LABEL: "x" } };
 const remote = { url: "https://example.org/mcp", headers: { "X-Label": "test" } };
@@ -169,3 +169,23 @@ describe("native client conversion", () => {
     expect(JSON.parse(convertMcpConfigs([source], "qwen-code").output)).toEqual(JSON.parse(source.content));
   });
 });
+
+it.each(["codex-cli", "claude-code", "hermes", "workbuddy", "cursor", "opencode"] as const)(
+  "forwards Goose environment keys to %s", target => {
+    const result = convertMcpConfigs([gooseConfig], target);
+    const path = CLIENT_FORMATS.find(c => c.id === target)!.defaultPath;
+    const workspace = normalizeMcpWorkspace([{ path, content: result.output }]);
+    expect(workspace.diagnostics).toEqual([]);
+    expect(workspace.servers).toMatchObject([
+      { command: "npx", args: ["-y", "demo@1.2.3"] }, { url: remote.url, transport: "http" }
+    ]);
+    const server = workspace.servers[0]!;
+    const key = "GITHUB_PERSONAL_ACCESS_TOKEN";
+    expect(server.env).toContainEqual(expect.objectContaining({ key: "LABEL", value: "demo" }));
+    if (target === "codex-cli") expect(server.envVars).toEqual([key]);
+    else {
+      const prefix = target === "opencode" ? "{env:" : target === "cursor" ? "$" + "{env:" : "$" + "{";
+      expect(server.env.find(e => e.key === key)?.value).toBe(prefix + key + "}");
+    }
+  }
+);

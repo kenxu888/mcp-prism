@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CLIENT_FORMATS, detectClientFormat, normalizeMcpWorkspace } from "../src/normalize.js";
-import { config, headerKey, one, placeholder, withQuery } from "./fixtures.js";
+import { config, gooseConfig, headerKey, one, placeholder, withQuery } from "./fixtures.js";
 
 const normalize = (fields: Record<string, unknown>, name?: string) =>
   normalizeMcpWorkspace([one(fields, name)]).servers[0]!;
@@ -121,4 +121,21 @@ describe("YAML detection", () => {
       { name: "web", transport: "http", urlFieldUsed: "uri", url: "https://example.org/sse" }
     ]);
   });
+});
+
+it("keeps Goose forwarded keys and source lines after builtin descriptions", () => {
+  const workspace = normalizeMcpWorkspace([gooseConfig]);
+  expect(workspace.diagnostics).toEqual([]);
+  expect(workspace.servers).toMatchObject([
+    { name: "github", command: "npx", envVars: ["GITHUB_PERSONAL_ACCESS_TOKEN"], env: [{ key: "LABEL" }],
+      locations: { command: { line: 10 }, env_keys: { line: 12 } } },
+    { name: "docs", url: "https://example.org/mcp", locations: { uri: { line: 16 } } }
+  ]);
+});
+
+it.each([
+  ["hermes.yaml", "hermes"], ["hermes.yml", "hermes"], ["goose.yaml", "goose"], ["goose.yml", "goose"],
+  ["lingma_mcp.json", "qoder"], ["codebuddy_mcp.json", "workbuddy"]
+])("prioritizes named export %s", (path, client) => {
+  expect(detectClientFormat(path, { extensions: {}, servers: {} }, path.endsWith("json") ? "json" : "yaml")).toBe(client);
 });

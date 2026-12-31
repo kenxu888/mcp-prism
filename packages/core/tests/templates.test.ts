@@ -63,3 +63,18 @@ describe("template builder", () => {
     }
   });
 });
+
+it.each(CLIENT_FORMATS)("uses native runtime references in $id arguments and environment", ({ id, defaultPath }) => {
+  const prefix = id === "opencode" ? "{env:" : id === "cursor" || id === "vscode" ? "$" + "{env:" : "$" + "{";
+  for (const platform of ["windows", "posix"] as const) {
+    const { output } = buildFromTemplates(["postgres", "github"], id, { platform });
+    const report = analyzeMcp([{ path: defaultPath, content: output }], { targetPlatform: platform });
+    expect(report.summary).toMatchObject({ errorCount: 0, warningCount: 0, serverCount: 2 });
+    expect(report.workspace.servers[0]?.args.at(-1)).toBe(prefix + "POSTGRES_URL}");
+    for (const server of report.workspace.servers) {
+      const key = server.name === "postgres" ? "POSTGRES_URL" : "GITHUB_PERSONAL_ACCESS_TOKEN";
+      if (id === "codex-cli") expect(server.envVars).toEqual([key]);
+      else expect(server.env).toMatchObject([{ key, value: prefix + key + "}" }]);
+    }
+  }
+});

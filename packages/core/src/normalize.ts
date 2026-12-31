@@ -47,6 +47,8 @@ const configPaths = CLIENT_FORMATS.map(({ id, defaultPath }) => ({
 }));
 const namedExports = new Map<string, ClientFormat>([
   ...CLIENT_FORMATS.map(({ id }) => [id + ".json", id] as const),
+  ["hermes.yaml", "hermes"], ["hermes.yml", "hermes"], ["goose.yaml", "goose"], ["goose.yml", "goose"],
+  ["lingma_mcp.json", "qoder"], ["codebuddy_mcp.json", "workbuddy"],
   ["gemini.json", "gemini-cli"], ["cherry.json", "cherry-studio"],
   ["zed-settings.json", "zed"], ["roo_mcp_settings.json", "roo-code"]
 ]);
@@ -200,7 +202,7 @@ function normalizeServer(
         isSensitiveKey: isSensitiveEnvKey(key), ...locate(envPath + "." + key, "env." + key)
       };
     }),
-    envVars: strings(raw.env_vars ?? raw.envVars),
+    envVars: strings(raw.env_vars ?? raw.envVars ?? raw.env_keys),
     envFile: string(raw.envFile ?? raw.env_file),
     headers: entries(raw[headerField]).map(([key, item]) => {
       const value = string(item) ?? "";

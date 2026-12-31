@@ -63,3 +63,21 @@ describe("YAML configurations", () => {
     }
   );
 });
+
+describe("YAML documents", () => {
+  it.each([
+    ["|", "one\ntwo\n"], ["|-", "one\ntwo"], ["|+", "one\ntwo\n\n"],
+    [">", "one two\n"], [">-", "one two"], [">+", "one two\n\n"]
+  ])("reads %s through dedent", (indicator, value) => {
+    const parsed = parseYaml("description: " + indicator + " # note\n  one\n  two\n\nhost:v2: https://example.org/mcp\n... # end");
+    expect(parsed).toMatchObject({ diagnostics: [], data: { description: value, "host:v2": "https://example.org/mcp" } });
+    expect(parsed.lineMap.get("host:v2")).toBe(5);
+  });
+
+  it("keeps paragraphs, indented code and literal comments", () => {
+    expect(parseYaml("items:\n  - >-\n    one\n\n    two\n      code\n    # text\n...").data)
+      .toEqual({ items: ["one\ntwo\n  code\n# text"] });
+    expect(parseYaml("# comment\n  # more\n")).toMatchObject({ data: {}, diagnostics: [] });
+    expect(parseYaml("...\nx: 2").diagnostics[0]?.line).toBe(2);
+  });
+});

@@ -134,7 +134,8 @@ export function convertMcpWorkspace(
       notes.push({ server: s.name, severity, message, messageZh });
     }
     function interpolate(value: string): string {
-      return target === "opencode" || s.client === "opencode" ? adaptBracedReferences(value, target) : value;
+      const native = (client: ClientFormat) => client === "opencode" || client === "cursor" || client === "vscode";
+      return native(target) || native(s.client) ? adaptBracedReferences(value, target) : value;
     }
     function adaptReference(value: string): string {
       if ((s.client === target && target !== "opencode") || (vscode && value.includes("{input:"))) return value;
