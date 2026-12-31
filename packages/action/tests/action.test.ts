@@ -55,6 +55,22 @@ describe("action workflow", () => {
     expect(outputs.passed).toBe(false);
   });
 
+  it("ignores generic YAML configs with extension lists or scalars", () => {
+    const root = testDirectory();
+    writeConfig(root, "config.yaml", 'extensions: [".ts"]');
+    writeConfig(root, "config.yml", "extensions: none");
+    expect(discoverConfigPaths(root)).toEqual([]);
+  });
+
+  it.each(["mcp_servers", "extensions"])("audits malformed YAML under %s", async key => {
+    const root = testDirectory();
+    writeConfig(root, "config.yaml", `${key}:\n  broken: [`);
+    const { report } = await runAction({ GITHUB_WORKSPACE: root, INPUT_ANNOTATE: "false" });
+    expect(report.workspace.diagnostics).toContainEqual(expect.objectContaining({
+      file: "config.yaml", severity: "error", line: 2
+    }));
+  });
+
   it("discovers dedicated client aliases even without server tables", () => {
     const root = testDirectory();
     const paths = [".lingma/mcp.json", "codebuddy_mcp.json", "goose.yaml", "goose.yml", "hermes.yaml", "hermes.yml", "lingma_mcp.json"];

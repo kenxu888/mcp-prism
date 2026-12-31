@@ -2426,6 +2426,7 @@ const dedicatedNames = new Set([
     "codebuddy_mcp.json", "lingma_mcp.json", "hermes.yaml", "hermes.yml", "goose.yaml", "goose.yml"
 ]);
 const settingsKeys = ["mcpServers", "context_servers", "servers"];
+const yamlKeys = ["mcp_servers", "extensions"];
 const exportKeys = ["mcpServers", "context_servers", "mcp_servers", "mcp"];
 const skipDirectories = new Set([".git", "node_modules", ".mcp-prism", "dist", "coverage"]);
 function isConfigCandidate(file) {
@@ -2437,18 +2438,14 @@ function isConfigCandidate(file) {
         return false;
     try {
         const content = (0, node_fs_1.readFileSync)(file, "utf8");
-        if (yaml) {
-            const { data } = (0, core_1.parseYaml)(content);
-            return Object.hasOwn(data, "mcp_servers") || Object.hasOwn(data, "extensions");
-        }
         if (name.endsWith(".toml")) {
             return content.includes("mcp_servers") && Object.hasOwn((0, core_1.parseToml)(content).data, "mcp_servers");
         }
         const settings = name === "settings.json" || name === "settings.jsonc";
-        if (!settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content))
+        if (!yaml && !settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content))
             return false;
-        const keys = settings ? settingsKeys : exportKeys;
-        const { data, diagnostics, lineMap } = (0, core_1.parseJsonc)(content);
+        const keys = yaml ? yamlKeys : settings ? settingsKeys : exportKeys;
+        const { data, diagnostics, lineMap } = yaml ? (0, core_1.parseYaml)(content) : (0, core_1.parseJsonc)(content);
         if (diagnostics.some(d => d.severity === "error"))
             return keys.some(key => lineMap.has(key));
         return keys.some(key => {

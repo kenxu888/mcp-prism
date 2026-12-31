@@ -49,6 +49,7 @@ const dedicatedNames = new Set([
   "codebuddy_mcp.json", "lingma_mcp.json", "hermes.yaml", "hermes.yml", "goose.yaml", "goose.yml"
 ]);
 const settingsKeys = ["mcpServers", "context_servers", "servers"];
+const yamlKeys = ["mcp_servers", "extensions"];
 const exportKeys = ["mcpServers", "context_servers", "mcp_servers", "mcp"];
 const skipDirectories = new Set([".git", "node_modules", ".mcp-prism", "dist", "coverage"]);
 
@@ -59,17 +60,13 @@ function isConfigCandidate(file: string): boolean {
   if (!yaml && !/\.(?:jsonc?|toml)$/u.test(name)) return false;
   try {
     const content = readFileSync(file, "utf8");
-    if (yaml) {
-      const { data } = parseYaml(content);
-      return Object.hasOwn(data, "mcp_servers") || Object.hasOwn(data, "extensions");
-    }
     if (name.endsWith(".toml")) {
       return content.includes("mcp_servers") && Object.hasOwn(parseToml(content).data, "mcp_servers");
     }
     const settings = name === "settings.json" || name === "settings.jsonc";
-    if (!settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content)) return false;
-    const keys = settings ? settingsKeys : exportKeys;
-    const { data, diagnostics, lineMap } = parseJsonc(content);
+    if (!yaml && !settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content)) return false;
+    const keys = yaml ? yamlKeys : settings ? settingsKeys : exportKeys;
+    const { data, diagnostics, lineMap } = yaml ? parseYaml(content) : parseJsonc(content);
     // A syntax error can leave only the root key's location available for auditing.
     if (diagnostics.some(d => d.severity === "error")) return keys.some(key => lineMap.has(key));
     return keys.some(key => {
