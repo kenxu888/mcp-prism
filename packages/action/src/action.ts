@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
-  analyzeMcp, diffReports, formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, parseJsonc, parseToml,
+  analyzeMcp, diffReports, formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, parseJsonc, parseToml, parseYaml,
   type AnalysisReport, type DiffReport, type McpFileInput
 } from "@mcp-prism/core";
 import { InputError, parseInputs, type ActionInputs } from "./inputs.js";
@@ -45,7 +45,8 @@ function displayPath(file: string, workspace: string): string {
 const dedicatedNames = new Set([
   "mcp.json", "mcp.jsonc", ".mcp.json", ".mcp.jsonc", "claude_desktop_config.json",
   "mcp_config.json", "cline_mcp_settings.json", "opencode.json", "opencode.jsonc",
-  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml"
+  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml",
+  "codebuddy_mcp.json", "lingma_mcp.json", "hermes.yaml", "hermes.yml", "goose.yaml", "goose.yml"
 ]);
 const settingsKeys = ["mcpServers", "context_servers", "servers"];
 const exportKeys = ["mcpServers", "context_servers", "mcp_servers", "mcp"];
@@ -54,9 +55,14 @@ const skipDirectories = new Set([".git", "node_modules", ".mcp-prism", "dist", "
 function isConfigCandidate(file: string): boolean {
   const name = basename(file).toLowerCase();
   if (dedicatedNames.has(name)) return true;
-  if (!/\.(?:jsonc?|toml)$/u.test(name)) return false;
+  const yaml = name === "config.yaml" || name === "config.yml";
+  if (!yaml && !/\.(?:jsonc?|toml)$/u.test(name)) return false;
   try {
     const content = readFileSync(file, "utf8");
+    if (yaml) {
+      const { data } = parseYaml(content);
+      return Object.hasOwn(data, "mcp_servers") || Object.hasOwn(data, "extensions");
+    }
     if (name.endsWith(".toml")) {
       return content.includes("mcp_servers") && Object.hasOwn(parseToml(content).data, "mcp_servers");
     }

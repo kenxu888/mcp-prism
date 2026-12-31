@@ -26,14 +26,40 @@ async function runWithServer(server: Record<string, unknown>, failOn: string): P
 }
 
 describe("action workflow", () => {
-  it("discovers and identifies all 15 default client paths in one workspace", async () => {
+  it("discovers and identifies all 24 default client paths in one workspace", async () => {
     const root = testDirectory();
     for (const { defaultPath, rootKey, syntax } of CLIENT_FORMATS) {
-      writeConfig(root, defaultPath.replace(/^~\//, ""), syntax === "toml" ? "[mcp_servers]" : JSON.stringify({ [rootKey]: {} }));
+      writeConfig(root, defaultPath.replace(/^~\//, ""), syntax === "toml" ? "[mcp_servers]"
+        : syntax === "yaml" ? `${rootKey}: {}` : JSON.stringify({ [rootKey]: {} }));
     }
     const { report } = await runAction({ GITHUB_WORKSPACE: root, INPUT_ANNOTATE: "false" });
-    expect(report.summary).toMatchObject({ fileCount: 15, clientCount: 15 });
+    expect(report.summary).toMatchObject({ fileCount: 24, clientCount: 24 });
     expect(report.workspace.files.map(file => file.format).sort()).toEqual(CLIENT_FORMATS.map(c => c.id).sort());
+  });
+
+  it("audits Hermes, Goose, WorkBuddy and trusted Qwen servers while skipping unrelated YAML", async () => {
+    const root = testDirectory();
+    writeConfig(root, "one/config.yaml", "mcp_servers:\n  local:\n    command: node");
+    writeConfig(root, "two/config.yaml", "extensions:\n  tools:\n    type: stdio\n    cmd: node");
+    writeConfig(root, ".codebuddy/mcp.json", '{"mcpServers":{"buddy":{"command":"node"}}}');
+    writeConfig(root, ".qwen/settings.json", '{"mcpServers":{"trusted":{"command":"node","trust":true}}}');
+    writeConfig(root, "config.yaml", "app: demo");
+    writeConfig(root, ".github/config.yml", "# mcp_servers:\napp:\n  extensions: {}");
+    writeConfig(root, "workflow.yml", "extensions: {}");
+    const { report, outputs } = await runAction({ GITHUB_WORKSPACE: root, INPUT_ANNOTATE: "false" });
+    expect(report.summary).toMatchObject({ fileCount: 4, serverCount: 4 });
+    expect(report.workspace.servers.map(server => server.client).sort()).toEqual(["goose", "hermes", "qwen-code", "workbuddy"]);
+    expect(report.findings).toContainEqual(expect.objectContaining({
+      ruleId: "MP-SEC-003", location: expect.objectContaining({ file: ".qwen/settings.json" })
+    }));
+    expect(outputs.passed).toBe(false);
+  });
+
+  it("discovers dedicated client aliases even without server tables", () => {
+    const root = testDirectory();
+    const paths = [".lingma/mcp.json", "codebuddy_mcp.json", "goose.yaml", "goose.yml", "hermes.yaml", "hermes.yml", "lingma_mcp.json"];
+    for (const path of paths) writeConfig(root, path, "{}");
+    expect(readConfigFiles([], root, root).map(file => file.path)).toEqual(paths);
   });
 
   it("audits OpenCode and Zed and annotates Gemini trust on its source line", async () => {

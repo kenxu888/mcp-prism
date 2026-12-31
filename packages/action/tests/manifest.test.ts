@@ -7,8 +7,8 @@ import { ACTION_INPUT_NAMES, ACTION_MANIFEST, ACTION_OUTPUT_NAMES, ACTION_VERSIO
 describe("action manifest", () => {
   it("keeps the published description within the Marketplace limit and in sync with core", () => {
     const manifest = readFileSync(resolve(process.cwd(), "../../action.yml"), "utf8");
-    expect(ACTION_VERSION).toBe("0.2.0");
-    expect(manifest).toContain(`description: ${ACTION_MANIFEST.description}\n`);
+    expect(ACTION_VERSION).toBe("0.3.0");
+    expect(manifest.match(/^description: (.+)$/m)?.[1]).toBe(ACTION_MANIFEST.description);
     expect(ACTION_MANIFEST.description.length).toBeLessThanOrEqual(125);
     expect(ACTION_MANIFEST.description).toContain(`${CLIENT_FORMATS.length} MCP clients`);
   });
