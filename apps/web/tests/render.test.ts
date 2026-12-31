@@ -12,10 +12,34 @@ import { renderFindings } from "../src/audit.js";
 import { validateMarkup } from "./markup.js";
 
 describe("workspace", () => {
-  it("ships v0.2.0 with four presets and four views", () => {
-    expect(WEB_VERSION).toBe("0.2.0");
-    expect(Object.keys(presets)).toEqual(["conflict", "windows", "hardening", "zed_cherry"]);
-    expect(Object.keys(views)).toEqual(["audit", "convert", "topology", "diff"]);
+  it("ships v0.3.0 with five presets and five views", () => {
+    expect(WEB_VERSION).toBe("0.3.0");
+    expect(Object.keys(presets)).toEqual(["conflict", "windows", "hardening", "quad_syntax", "zed_cherry"]);
+    expect(Object.keys(views)).toEqual(["audit", "convert", "templates", "topology", "diff"]);
+  });
+
+  it("audits all four syntaxes and ignores the Goose builtin", () => {
+    const state = createState();
+    loadPreset(state, "quad_syntax");
+    const { workspace, findings } = analyze(state);
+    expect(workspace.files.map(f => f.syntax)).toEqual(["json", "toml", "yaml", "yaml", "json", "json", "jsonc"]);
+    expect(workspace.files[2]).toMatchObject({ format: "goose", serverCount: 2 });
+    expect(workspace.files[3]?.format).toBe("hermes");
+    expect(findings.some(f => f.client === "qwen-code" && f.ruleId === "MP-SEC-003")).toBe(true);
+    for (const active of [2, 3]) {
+      state.active = active;
+      expect(renderApp(state)).toContain('class="tok-marker"');
+    }
+    expect(newConfig("goose.yml").content).toBe("extensions:\n");
+    expect(newConfig("local.YAML").content).toBe("mcp_servers:\n");
+  });
+
+  it("escapes YAML scalars and recognizes both variable forms", () => {
+    const html = highlight('args:\n  - "${HOME}"\n  - {env:TOKEN}\nport: 42\nenabled: true # <ok>', "yaml");
+    for (const kind of ["key", "marker", "string", "comment"]) expect(html).toContain("tok-" + kind);
+    expect(html.match(/tok-variable/g)).toHaveLength(2);
+    expect(html.match(/tok-literal/g)).toHaveLength(2);
+    expect(html).toContain("&lt;ok&gt;");
   });
 
   it("opens on an actual cross-client conflict and covers every requested capability", () => {
@@ -167,13 +191,13 @@ describe("conversion", () => {
     const state = createState();
     state.locale = locale;
     const title = locale === "zh" ? "多端互转与合并" : "Convert &amp; Merge";
-    expect(renderConvert(state, analyze(state))).toContain(`${title}<span class="count">15</span></h2>`);
+    expect(renderConvert(state, analyze(state))).toContain(`${title}<span class="count">24</span></h2>`);
   });
 
   it("pairs every target with a distinct visible glyph and label", () => {
     const state = createState();
     const html = renderConvert(state, analyze(state));
-    expect(CLIENT_FORMATS).toHaveLength(15);
+    expect(CLIENT_FORMATS).toHaveLength(24);
     const glyphs = new Set<string>();
     for (const c of CLIENT_FORMATS) {
       const mark = clientIcon(c.id);
@@ -186,7 +210,7 @@ describe("conversion", () => {
       const file = newConfig(c.defaultPath);
       expect(analyzeMcp([file]).workspace.files[0]).toMatchObject({ format: c.id, rootKey: c.rootKey, serverCount: 0 });
     }
-    expect(glyphs.size).toBe(15);
+    expect(glyphs.size).toBe(24);
   });
 
   it.each(CLIENT_FORMATS)("merges for $label and round-trips its native syntax", c => {
@@ -203,7 +227,7 @@ describe("conversion", () => {
     expect(roundTrip.workspace.servers.find(s => s.name === "filesystem")).toMatchObject({
       command: "node", args: ["./filesystem.js", "./docs"], env: [{ key: "LOG_LEVEL", value: "info" }]
     });
-    const urlField = c.id === "gemini-cli" ? "httpUrl" : c.id === "cherry-studio" ? "baseUrl" :
+    const urlField = c.id === "goose" ? "uri" : ["gemini-cli", "qwen-code"].includes(c.id) ? "httpUrl" : c.id === "cherry-studio" ? "baseUrl" :
       c.id === "antigravity" || c.id === "windsurf" ? "serverUrl" : "url";
     expect(roundTrip.workspace.servers.find(s => s.name === "research")).toMatchObject({
       url: "https://example.org/research/mcp", transport: "http", urlFieldUsed: urlField
@@ -220,6 +244,9 @@ describe("conversion", () => {
     const hints: Partial<Record<ClientFormat, string>> = {
       "codex-cli": "TOML · mcp_servers", opencode: "root: mcp · command[]", zed: "root: context_servers",
       "gemini-cli": "httpUrl · trust", "cherry-studio": "baseUrl · isActive",
+      workbuddy: "root: mcpServers · type", comate: "root: mcpServers · type", "qwen-code": "httpUrl · trust",
+      qoder: "autoApprove", "kilo-code": "alwaysAllow", hermes: "YAML · mcp_servers", goose: "YAML · extensions · cmd/envs/uri",
+      "lm-studio": "root: mcpServers · command/args", "jetbrains-ai": "root: mcpServers · command/args",
       windsurf: "serverUrl", antigravity: "serverUrl"
     };
     const hint = hints[c.id] ?? "root: " + c.rootKey;
@@ -227,7 +254,7 @@ describe("conversion", () => {
     expect(html).toContain(`data-action="target" data-value="${c.id}" aria-pressed="true"`);
     expect(html.match(/data-action="target"[^>]+aria-pressed="true"/g)).toHaveLength(1);
     expect(html).toContain("tok-string");
-    expect(html.match(/data-action="target"/g)).toHaveLength(15);
+    expect(html.match(/data-action="target"/g)).toHaveLength(24);
   });
 
   it("wraps and unwraps launchers, redacts by default and can omit disabled entries", () => {
@@ -355,6 +382,7 @@ describe("diff and text safety", () => {
       other: { url: "http://example.org/" + hostile }
     } }) }];
     const state = createState({ files });
+    state.allowedDir = hostile;
     state.search = hostile;
     state.head.content = '{"mcpServers":{}}';
     state.selected = "server:" + hostile;
