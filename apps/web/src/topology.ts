@@ -14,7 +14,7 @@ function short(name: string) {
   let width = 0, label = "";
   for (const c of name) {
     width += c.codePointAt(0)! > 255 ? 2 : 1;
-    if (width > 16) return label + "…";
+    if (width > 22) return label + "…";
     label += c;
   }
   return label;
@@ -86,7 +86,7 @@ export function renderGraph(graph: McpTopologyGraph, state: State, standalone = 
       <rect x="-95" y="-26" width="190" height="52" rx="16" fill="url(#prismNode)" stroke="${color}" stroke-opacity="${selected || conflict ? 1 : .52}" stroke-width="${selected ? 3 : 1.3}"/>
       <path d="M-89 -13q2 -10 15 -10H74q13 0 15 10" stroke="#fff" opacity=".55" fill="none"/>
       <path d="M-76 -10l10 16h-20Z" fill="${color}"/><path d="M-76 -10v12l10 4Z" fill="#fff" opacity=".55"/>
-      <text x="-57" y="-4" font-size="15" font-weight="650" fill="${ink}">${xml(short(n.label))}</text>
+      <text x="-57" y="-4" font-size="${n.label.length > 16 ? 13 : 15}" font-weight="650" fill="${ink}">${xml(short(n.label))}</text>
       <text x="-57" y="14" font-size="12" fill="${muted}">${xml(subtitle(n, l))}</text>
     </g>`;
   }).join("");

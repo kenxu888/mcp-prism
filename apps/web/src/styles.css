@@ -196,9 +196,8 @@ select, .search {
   background: var(--bed);
 }
 select {
-  display: block;
-  padding: 0 10px 0 14px;
-  line-height: 38px;
+  padding: 0 12px 0 14px;
+  line-height: normal;
   font-weight: 550;
 }
 option { color: var(--ink); background: var(--sky); }
@@ -215,7 +214,7 @@ option { color: var(--ink); background: var(--sky); }
 /* Studio and synchronized editor layers */
 .studio { position: sticky; top: 16px; }
 .studio > .select { margin-bottom: 17px; }
-.studio select { border-radius: 15px; background: var(--lens); height: 44px; line-height: 42px; }
+.studio select { border-radius: 15px; background: var(--lens); height: 44px; }
 #files { container-type: inline-size; }
 .tabs { position: relative; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: thin; }
 .tabs button { white-space: nowrap; flex: 1 0 auto; padding: 6px 10px; justify-content: center; gap: 6px; min-height: 34px; }
@@ -413,18 +412,18 @@ details p { margin: 6px 0; }
 .builder { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--gap); }
 .builder .output-header { border: 0; padding: 0; margin-top: 0; gap: 14px; }
 .builder .system { margin-bottom: 0; }
-.template-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.template-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .template-card {
-  display: flex; flex-direction: column; gap: 9px; text-align: left; padding: 16px;
-  border-radius: 19px; overflow-wrap: anywhere; color: var(--text); font-weight: 500;
+  display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 12px 14px;
+  border-radius: 18px; overflow-wrap: anywhere; color: var(--text); font-weight: 500;
 }
 .template-card > * { max-width: 100%; }
-.template-card strong { font-size: 15px; color: var(--ink); width: 100%; }
+.template-card strong { font-size: 14.5px; color: var(--ink); width: 100%; }
 .template-card .icon { color: var(--blue); }
-.template-card code { font-size: 11px; background: var(--bed); padding: 5px 8px; border-radius: 8px; }
+.template-card code { font-size: 11px; background: var(--bed); padding: 4px 8px; border-radius: 8px; }
 .template-card .actions { margin-top: auto; gap: 4px; }
 .template-card .badge { display: block; font-size: 11px; max-width: 100%; }
-.parameters label { flex: 1 1 225px; min-width: 0; margin-top: 16px; font-weight: 600; }
+.parameters label { flex: 1 1 225px; min-width: 0; margin-top: 12px; font-weight: 600; }
 .parameters input { margin-top: 6px; font-family: var(--mono); }
 @media (hover: hover) {
   .template-card:hover { transform: translateY(-2px); }
