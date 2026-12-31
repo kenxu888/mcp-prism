@@ -1,6 +1,6 @@
 export const ACTION_MANIFEST = {
   name: "MCP Prism",
-  description: "Audit security, Windows npx compatibility & conflicts across 15 MCP clients (Claude, Codex, Cursor, OpenCode, Zed & more).",
+  description: "Audit security, Windows npx compatibility & conflicts across 24 MCP clients (JSON, JSONC, TOML & YAML).",
   main: "packages/action/dist/action.cjs",
   using: "node20"
 } as const;

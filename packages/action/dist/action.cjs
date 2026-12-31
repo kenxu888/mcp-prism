@@ -12,7 +12,8 @@ const normalize_js_1 = __load("core/normalize.js");
 const rules_js_1 = __load("core/rules.js");
 const schema_js_1 = __load("core/schema.js");
 const security_js_1 = __load("core/security.js");
-exports.CORE_VERSION = "0.2.0";
+const yaml_parser_js_1 = __load("core/yaml-parser.js");
+exports.CORE_VERSION = "0.3.0";
 const definitions = new Map(rules_js_1.RULE_CATALOG.map(rule => [rule.ruleId, rule]));
 const categories = ["security", "compatibility", "reliability", "conflicts", "hygiene"];
 function compare(a = "", b = "") {
@@ -66,9 +67,13 @@ function endpointIssue(value) {
 }
 function rootFix(client = "claude-desktop") {
     const { rootKey, syntax } = (0, normalize_js_1.clientInfo)(client);
+    if (syntax === "yaml")
+        return (0, yaml_parser_js_1.yamlFields)({ [rootKey]: {} });
     return syntax === "toml" ? "[" + rootKey + "]" : JSON.stringify({ [rootKey]: {} });
 }
 function disableFix(client) {
+    if ((0, normalize_js_1.clientInfo)(client).syntax === "yaml")
+        return (0, yaml_parser_js_1.yamlFields)((0, schema_js_1.enabledFields)(client, false));
     return client === "codex-cli" ? "enabled = false" : JSON.stringify((0, schema_js_1.enabledFields)(client, false));
 }
 function audit(workspace, options) {
@@ -98,12 +103,14 @@ function audit(workspace, options) {
     }
     for (const s of workspace.servers) {
         const codex = s.client === "codex-cli";
+        const yaml = (0, normalize_js_1.clientInfo)(s.client).syntax === "yaml";
         const loc = s.locations ?? {};
-        const field = (key, value) => codex ? key + " = " + JSON.stringify(value) : JSON.stringify({ [key]: value });
+        const field = (key, value) => yaml ? (0, yaml_parser_js_1.yamlFields)({ [key]: value }) : codex ? key + " = " + JSON.stringify(value) : JSON.stringify({ [key]: value });
         const customCommand = s.client === "opencode" || s.client === "zed";
         const launch = (command, args) => codex
             ? field("command", command) + "\n" + field("args", args)
-            : JSON.stringify(customCommand ? (0, schema_js_1.commandFields)(s.client, command, args) : { command, args });
+            : yaml ? (0, yaml_parser_js_1.yamlFields)((0, schema_js_1.commandFields)(s.client, command, args))
+                : JSON.stringify(customCommand ? (0, schema_js_1.commandFields)(s.client, command, args) : { command, args });
         const argsFix = (args) => s.command && customCommand
             ? launch((0, security_js_1.sanitizeUrl)(s.command), args) : field("args", args);
         const at = (id, key, fix) => emit(id, loc[key] ?? s, fix, s);
@@ -118,7 +125,7 @@ function audit(workspace, options) {
                 continue;
             const env = { [e.key]: (0, security_js_1.variableReference)(e.key, s.client) };
             const fix = codex ? field("env_vars", [e.key]) : s.client === "zed" ? field("command", { env })
-                : field(s.client === "opencode" ? "environment" : "env", env);
+                : field((0, schema_js_1.environmentField)(s.client), env);
             emit(e.hasValue ? "MP-SEC-001" : "MP-HYG-002", e, fix, s);
         }
         for (const h of s.headers) {
@@ -128,7 +135,7 @@ function audit(workspace, options) {
             }
         }
         if (s.autoApprove.includes("*")) {
-            if (s.client === "gemini-cli" && loc.trust)
+            if ((0, schema_js_1.usesTrust)(s.client) && loc.trust)
                 at("MP-SEC-003", "trust", field("trust", false));
             else {
                 const key = loc.alwaysAllow ? "alwaysAllow" : "autoApprove";
@@ -187,7 +194,7 @@ function audit(workspace, options) {
             const s = byId.get(entry.id);
             const name = s.name + "-" + s.client;
             emit("MP-CONF-001", s, s.client === "codex-cli" ? "[mcp_servers." + JSON.stringify(name) + "]" :
-                JSON.stringify({ [name]: {} }), s);
+                (0, normalize_js_1.clientInfo)(s.client).syntax === "yaml" ? (0, yaml_parser_js_1.yamlFields)({ [name]: {} }) : JSON.stringify({ [name]: {} }), s);
         }
     }
     for (const overlap of workspace.capabilityOverlaps) {
@@ -327,6 +334,7 @@ const command_js_1 = __load("core/command.js");
 const normalize_js_1 = __load("core/normalize.js");
 const schema_js_1 = __load("core/schema.js");
 const security_js_1 = __load("core/security.js");
+const yaml_parser_js_1 = __load("core/yaml-parser.js");
 function tomlString(value) {
     return JSON.stringify(value).replace(/\x7f/g, "\\u007f");
 }
@@ -384,7 +392,7 @@ function launchFields(s, target, options, env, interpolate) {
         ? (0, schema_js_1.commandFields)(target, interpolate(command), args.map(interpolate), env)
         : {};
     if (command === undefined)
-        setPairs(fields, target === "opencode" ? "environment" : "env", env);
+        setPairs(fields, (0, schema_js_1.environmentField)(target), env);
     if (s.cwd !== undefined)
         fields.cwd = interpolate(s.cwd);
     return fields;
@@ -444,7 +452,8 @@ function convertMcpWorkspace(workspace, target, options = {}) {
             notes.push({ server: s.name, severity, message, messageZh });
         }
         function interpolate(value) {
-            return target === "opencode" || s.client === "opencode" ? (0, security_js_1.adaptBracedReferences)(value, target) : value;
+            const native = (client) => client === "opencode" || client === "cursor" || client === "vscode";
+            return native(target) || native(s.client) ? (0, security_js_1.adaptBracedReferences)(value, target) : value;
         }
         function adaptReference(value) {
             if ((s.client === target && target !== "opencode") || (vscode && value.includes("{input:")))
@@ -466,7 +475,12 @@ function convertMcpWorkspace(workspace, target, options = {}) {
         else if (target === "cherry-studio") {
             fields.type = s.transport === "http" ? "streamableHttp" : remote ? "sse" : "stdio";
         }
-        else if (vscode || target === "claude-code" || (remote && (target === "cursor" || target === "cline"))) {
+        else if (target === "goose") {
+            fields.type = s.transport === "http" ? "streamable_http" : s.transport;
+        }
+        else if (vscode || target === "claude-code" || target === "kilo-code" ||
+            ((target === "workbuddy" || target === "comate") && (remote || s.locations?.type)) ||
+            (remote && (target === "cursor" || target === "cline"))) {
             if (s.transport !== "unknown")
                 fields.type = s.transport;
         }
@@ -475,7 +489,7 @@ function convertMcpWorkspace(workspace, target, options = {}) {
             if (url !== s.url)
                 note("Replace masked URL fields before use.", "使用前请替换网址中已遮盖的字段。");
             fields[(0, schema_js_1.endpointField)(target, s.transport)] = interpolate(url);
-            const inferred = target === "opencode" || (!fields.type && target !== "gemini-cli");
+            const inferred = target === "opencode" || (!fields.type && !(0, schema_js_1.usesTrust)(target));
             if (remote && inferred && (0, schema_js_1.inferRemoteTransport)(url) !== s.transport && !(codex && s.transport === "sse")) {
                 note("The target infers transport from the URL. Verify the endpoint's HTTP or SSE support.", "目标格式根据网址推断传输方式，请核实端点支持的 HTTP 或 SSE 协议。");
             }
@@ -487,29 +501,30 @@ function convertMcpWorkspace(workspace, target, options = {}) {
             note("Codex expects streamable HTTP. Verify the endpoint.", "Codex 需要流式 HTTP，请检查端点。");
         }
         Object.assign(fields, (0, schema_js_1.enabledFields)(target, s.enabled));
-        if (!s.enabled && (vscode || target === "claude-desktop" || target === "claude-code" || target === "gemini-cli")) {
+        if (!s.enabled && (vscode || target === "claude-desktop" || target === "claude-code" || (0, schema_js_1.usesTrust)(target))) {
             note("Verify the disabled state in the target client.", "请在目标客户端核实禁用状态。");
         }
         if (s.autoApprove.length) {
-            if (target === "cline" || target === "roo-code")
+            if (target === "cline" || target === "roo-code" || target === "kilo-code")
                 fields.alwaysAllow = s.autoApprove;
-            else if (target === "windsurf" || target === "kiro")
+            else if (target === "windsurf" || target === "kiro" || target === "qoder")
                 fields.autoApprove = s.autoApprove;
-            else if (target === "gemini-cli") {
+            else if ((0, schema_js_1.usesTrust)(target)) {
                 if (s.autoApprove.includes("*"))
                     fields.trust = true;
                 else
-                    note("Gemini trust cannot express a partial allowlist. Review tool approvals separately.", "Gemini 的 trust 无法表达部分放行列表，请单独检查工具审批。");
+                    note("The trust setting cannot express a partial allowlist. Review tool approvals separately.", "trust 无法表达部分放行列表，请单独检查工具审批。");
             }
             else
                 note("Configure tool approvals separately in this client.", "请在该客户端单独配置工具审批。");
         }
-        else if (target === "gemini-cli" && s.client === target && s.locations?.trust)
+        else if ((0, schema_js_1.usesTrust)(target) && s.client === target && s.locations?.trust)
             fields.trust = false;
         if (s.timeoutSec !== undefined && Number.isFinite(s.timeoutSec)) {
             if (codex)
                 fields.tool_timeout_sec = s.timeoutSec;
-            else if (["cline", "windsurf", "gemini-cli", "opencode", "roo-code", "cherry-studio"].includes(target)) {
+            else if (["cline", "windsurf", "gemini-cli", "opencode", "roo-code", "cherry-studio",
+                "qwen-code", "qoder", "kilo-code", "hermes", "goose"].includes(target)) {
                 fields.timeout = s.timeoutSec;
             }
             else
@@ -584,7 +599,8 @@ function convertMcpWorkspace(workspace, target, options = {}) {
     const json = { [rootKey]: Object.fromEntries(converted) };
     if (inputs.size)
         json.inputs = [...inputs.values()];
-    const output = codex ? serializeToml(converted) : JSON.stringify(json, null, 2) + "\n";
+    const output = codex ? serializeToml(converted)
+        : syntax === "yaml" ? (0, yaml_parser_js_1.serializeYaml)(rootKey, converted) : JSON.stringify(json, null, 2) + "\n";
     return { target, syntax, output, serverCount: converted.size, notes };
 }
 function convertMcpConfigs(files, target, options) {
@@ -721,6 +737,7 @@ exports.formatAuditText = formatAuditText;
 exports.formatAuditMarkdown = formatAuditMarkdown;
 exports.formatDiffText = formatDiffText;
 exports.formatDiffMarkdown = formatDiffMarkdown;
+const normalize_js_1 = __load("core/normalize.js");
 const graph_js_1 = __load("core/graph.js");
 const rules_js_1 = __load("core/rules.js");
 const security_js_1 = __load("core/security.js");
@@ -780,7 +797,7 @@ function renderer(locale, markdown, color = false) {
             if (f.fixSnippet) {
                 if (markdown) {
                     const fence = "`".repeat(Math.max(3, ...(f.fixSnippet.match(/`+/g) ?? []).map(run => run.length + 1)));
-                    lines.push("", fence + (f.client === "codex-cli" ? "toml" : "json"), f.fixSnippet, fence);
+                    lines.push("", fence + (f.client ? (0, normalize_js_1.clientInfo)(f.client).syntax : "json"), f.fixSnippet, fence);
                 }
                 else
                     lines.push("  " + f.fixSnippet.replaceAll("\n", "\n  "));
@@ -942,13 +959,14 @@ function formatTopologyMermaid(graph) {
 "core/index.js"(module, exports) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.formatDiffMarkdown = exports.formatDiffText = exports.formatAuditJson = exports.formatAuditMarkdown = exports.formatAuditText = exports.diffReports = exports.diffMcpConfigs = exports.formatTopologyMermaid = exports.buildTopologyGraph = exports.isSensitiveEnvKey = exports.RULE_CATALOG = exports.analyzeMcp = exports.CORE_VERSION = exports.mergeMcpConfigs = exports.convertMcpWorkspace = exports.convertMcpConfigs = exports.normalizeMcpWorkspace = exports.detectClientFormat = exports.CLIENT_FORMATS = exports.parseToml = exports.parseJsonc = void 0;
+exports.buildFromTemplates = exports.buildTemplateWorkspace = exports.getTemplate = exports.MCP_TEMPLATES = exports.serializeYaml = exports.parseYaml = exports.formatDiffMarkdown = exports.formatDiffText = exports.formatAuditJson = exports.formatAuditMarkdown = exports.formatAuditText = exports.diffReports = exports.diffMcpConfigs = exports.formatTopologyMermaid = exports.buildTopologyGraph = exports.isSensitiveEnvKey = exports.RULE_CATALOG = exports.analyzeMcp = exports.CORE_VERSION = exports.mergeMcpConfigs = exports.convertMcpWorkspace = exports.convertMcpConfigs = exports.normalizeMcpWorkspace = exports.detectClientFormat = exports.clientInfo = exports.CLIENT_FORMATS = exports.parseToml = exports.parseJsonc = void 0;
 var jsonc_parser_js_1 = __load("core/jsonc-parser.js");
 Object.defineProperty(exports, "parseJsonc", { enumerable: true, get: function () { return jsonc_parser_js_1.parseJsonc; } });
 var toml_parser_js_1 = __load("core/toml-parser.js");
 Object.defineProperty(exports, "parseToml", { enumerable: true, get: function () { return toml_parser_js_1.parseToml; } });
 var normalize_js_1 = __load("core/normalize.js");
 Object.defineProperty(exports, "CLIENT_FORMATS", { enumerable: true, get: function () { return normalize_js_1.CLIENT_FORMATS; } });
+Object.defineProperty(exports, "clientInfo", { enumerable: true, get: function () { return normalize_js_1.clientInfo; } });
 Object.defineProperty(exports, "detectClientFormat", { enumerable: true, get: function () { return normalize_js_1.detectClientFormat; } });
 Object.defineProperty(exports, "normalizeMcpWorkspace", { enumerable: true, get: function () { return normalize_js_1.normalizeMcpWorkspace; } });
 var convert_js_1 = __load("core/convert.js");
@@ -973,6 +991,14 @@ Object.defineProperty(exports, "formatAuditMarkdown", { enumerable: true, get: f
 Object.defineProperty(exports, "formatAuditJson", { enumerable: true, get: function () { return formatter_js_1.formatAuditJson; } });
 Object.defineProperty(exports, "formatDiffText", { enumerable: true, get: function () { return formatter_js_1.formatDiffText; } });
 Object.defineProperty(exports, "formatDiffMarkdown", { enumerable: true, get: function () { return formatter_js_1.formatDiffMarkdown; } });
+var yaml_parser_js_1 = __load("core/yaml-parser.js");
+Object.defineProperty(exports, "parseYaml", { enumerable: true, get: function () { return yaml_parser_js_1.parseYaml; } });
+Object.defineProperty(exports, "serializeYaml", { enumerable: true, get: function () { return yaml_parser_js_1.serializeYaml; } });
+var templates_js_1 = __load("core/templates.js");
+Object.defineProperty(exports, "MCP_TEMPLATES", { enumerable: true, get: function () { return templates_js_1.MCP_TEMPLATES; } });
+Object.defineProperty(exports, "getTemplate", { enumerable: true, get: function () { return templates_js_1.getTemplate; } });
+Object.defineProperty(exports, "buildTemplateWorkspace", { enumerable: true, get: function () { return templates_js_1.buildTemplateWorkspace; } });
+Object.defineProperty(exports, "buildFromTemplates", { enumerable: true, get: function () { return templates_js_1.buildFromTemplates; } });
 },
 "core/jsonc-parser.js"(module, exports) {
 "use strict";
@@ -1106,6 +1132,7 @@ const parser_js_1 = __load("core/parser.js");
 const schema_js_1 = __load("core/schema.js");
 const security_js_1 = __load("core/security.js");
 const toml_parser_js_1 = __load("core/toml-parser.js");
+const yaml_parser_js_1 = __load("core/yaml-parser.js");
 exports.CLIENT_FORMATS = [
     { id: "claude-desktop", label: "Claude Desktop", labelZh: "Claude 桌面版", syntax: "json", defaultPath: "claude_desktop_config.json", rootKey: "mcpServers" },
     { id: "claude-code", label: "Claude Code", labelZh: "Claude Code", syntax: "json", defaultPath: ".mcp.json", rootKey: "mcpServers" },
@@ -1121,7 +1148,16 @@ exports.CLIENT_FORMATS = [
     { id: "roo-code", label: "Roo Code", labelZh: "Roo Code", syntax: "json", defaultPath: ".roo/mcp.json", rootKey: "mcpServers" },
     { id: "trae", label: "Trae", labelZh: "Trae", syntax: "json", defaultPath: ".trae/mcp.json", rootKey: "mcpServers" },
     { id: "kiro", label: "Kiro", labelZh: "Kiro", syntax: "json", defaultPath: ".kiro/settings/mcp.json", rootKey: "mcpServers" },
-    { id: "cherry-studio", label: "Cherry Studio", labelZh: "Cherry Studio", syntax: "json", defaultPath: "cherry_studio_mcp.json", rootKey: "mcpServers" }
+    { id: "cherry-studio", label: "Cherry Studio", labelZh: "Cherry Studio", syntax: "json", defaultPath: "cherry_studio_mcp.json", rootKey: "mcpServers" },
+    { id: "workbuddy", label: "WorkBuddy / CodeBuddy", labelZh: "WorkBuddy / CodeBuddy", syntax: "json", defaultPath: ".codebuddy/mcp.json", rootKey: "mcpServers" },
+    { id: "qwen-code", label: "Qwen Code", labelZh: "Qwen Code（通义千问）", syntax: "json", defaultPath: "~/.qwen/settings.json", rootKey: "mcpServers" },
+    { id: "qoder", label: "Qoder / Lingma", labelZh: "Qoder / 通义灵码", syntax: "json", defaultPath: ".qoder/mcp.json", rootKey: "mcpServers" },
+    { id: "comate", label: "Baidu Comate", labelZh: "文心快码 Comate", syntax: "json", defaultPath: ".comate/mcp.json", rootKey: "mcpServers" },
+    { id: "hermes", label: "Hermes / OpenClaw", labelZh: "Hermes / OpenClaw", syntax: "yaml", defaultPath: "~/.hermes/config.yaml", rootKey: "mcp_servers" },
+    { id: "goose", label: "Goose", labelZh: "Goose（Block）", syntax: "yaml", defaultPath: "~/.config/goose/config.yaml", rootKey: "extensions" },
+    { id: "kilo-code", label: "Kilo Code", labelZh: "Kilo Code", syntax: "json", defaultPath: ".kilocode/mcp.json", rootKey: "mcpServers" },
+    { id: "lm-studio", label: "LM Studio", labelZh: "LM Studio", syntax: "json", defaultPath: "~/.lmstudio/mcp.json", rootKey: "mcpServers" },
+    { id: "jetbrains-ai", label: "JetBrains AI / Junie", labelZh: "JetBrains AI / Junie", syntax: "json", defaultPath: ".junie/mcp/mcp.json", rootKey: "mcpServers" }
 ];
 function clientInfo(format) {
     return exports.CLIENT_FORMATS.find(c => c.id === format);
@@ -1131,10 +1167,30 @@ const configPaths = exports.CLIENT_FORMATS.map(({ id, defaultPath }) => ({
 }));
 const namedExports = new Map([
     ...exports.CLIENT_FORMATS.map(({ id }) => [id + ".json", id]),
+    ["hermes.yaml", "hermes"], ["hermes.yml", "hermes"], ["goose.yaml", "goose"], ["goose.yml", "goose"],
+    ["lingma_mcp.json", "qoder"], ["codebuddy_mcp.json", "workbuddy"],
     ["gemini.json", "gemini-cli"], ["cherry.json", "cherry-studio"],
     ["zed-settings.json", "zed"], ["roo_mcp_settings.json", "roo-code"]
 ]);
 function clientKeyword(file) {
+    if (/workbuddy|codebuddy/.test(file))
+        return "workbuddy";
+    if (file.includes("qwen"))
+        return "qwen-code";
+    if (/qoder|lingma/.test(file))
+        return "qoder";
+    if (file.includes("comate"))
+        return "comate";
+    if (/hermes|openclaw/.test(file))
+        return "hermes";
+    if (file.includes("goose"))
+        return "goose";
+    if (/kilo-?code/.test(file))
+        return "kilo-code";
+    if (/lm-?studio/.test(file))
+        return "lm-studio";
+    if (/junie|jetbrains/.test(file))
+        return "jetbrains-ai";
     if (file.includes("antigravity"))
         return "antigravity";
     if (file.includes("gemini"))
@@ -1170,6 +1226,13 @@ function detectClientFormat(path, parsed, syntax) {
     const explicit = configPaths.find(({ suffix }) => file.endsWith(suffix))?.id ?? namedExports.get(name);
     if (explicit)
         return explicit;
+    if (syntax === "yaml" || /\.ya?ml$/.test(file)) {
+        if (Object.hasOwn(parsed, "extensions"))
+            return "goose";
+        if (Object.hasOwn(parsed, "mcp_servers"))
+            return "hermes";
+        return file.includes("goose") ? "goose" : "hermes";
+    }
     if ((0, parser_js_1.isRecord)(parsed.mcp))
         return "opencode";
     if ((0, parser_js_1.isRecord)(parsed.context_servers))
@@ -1178,6 +1241,8 @@ function detectClientFormat(path, parsed, syntax) {
         return "vscode";
     if (Object.hasOwn(parsed, "mcp_servers"))
         return "codex-cli";
+    if ((0, parser_js_1.isRecord)(parsed.extensions) && !Object.hasOwn(parsed, "mcpServers"))
+        return "goose";
     const hint = clientKeyword(name) ?? clientKeyword(file);
     if (hint)
         return hint;
@@ -1210,17 +1275,17 @@ function entries(value) {
 function connection(client, raw) {
     const type = string(raw.type ?? raw.transport)?.toLowerCase();
     const preferred = (0, schema_js_1.endpointField)(client, type === "sse" ? "sse" : "http");
-    const keys = [preferred, "url", "serverUrl", "httpUrl", "baseUrl"];
+    const keys = [preferred, "url", "serverUrl", "httpUrl", "baseUrl", "uri"];
     const urlFieldUsed = keys.find(key => string(raw[key])?.trim()) ?? keys.find(key => Object.hasOwn(raw, key));
     const url = urlFieldUsed && string(raw[urlFieldUsed]);
     let transport;
-    if (type === "http" || type === "streamable-http" || type === "streamablehttp")
+    if (type === "http" || type === "streamable-http" || type === "streamablehttp" || type === "streamable_http")
         transport = "http";
     else if (type === "sse" || type === "stdio")
         transport = type;
     else if (client === "opencode" && type === "local")
         transport = "stdio";
-    else if (client === "gemini-cli" && urlFieldUsed === "url")
+    else if ((0, schema_js_1.usesTrust)(client) && urlFieldUsed === "url")
         transport = "sse";
     else if (urlFieldUsed === "httpUrl")
         transport = "http";
@@ -1230,7 +1295,7 @@ function connection(client, raw) {
         transport = raw.command !== undefined ? "stdio" : "unknown";
     return { transport, url, urlFieldUsed };
 }
-function readCommand(raw, locate) {
+function readCommand(raw, locate, client) {
     const vector = Array.isArray(raw.command) ? raw.command : undefined;
     const nested = (0, parser_js_1.isRecord)(raw.command) ? raw.command : undefined;
     if (vector?.length)
@@ -1251,7 +1316,7 @@ function readCommand(raw, locate) {
             args.push(arg);
         }
     }
-    const envPath = (0, parser_js_1.isRecord)(nested?.env) ? "command.env"
+    const envPath = client === "goose" && (0, parser_js_1.isRecord)(raw.envs) ? "envs" : (0, parser_js_1.isRecord)(nested?.env) ? "command.env"
         : !(0, parser_js_1.isRecord)(raw.env) && (0, parser_js_1.isRecord)(raw.environment) ? "environment" : "env";
     const env = envPath === "command.env" ? nested?.env : raw[envPath];
     return { command, args, envPath, env };
@@ -1269,7 +1334,13 @@ function normalizeServer(parsed, file, client, root, name, id, raw) {
     }
     for (const field of Object.keys(raw))
         locate(field);
-    const { command, args, envPath, env } = readCommand(raw, locate);
+    if (client === "goose" && raw.cmd !== undefined) {
+        locate("cmd", "command");
+        raw = { ...raw, command: raw.cmd };
+    }
+    const { command, args, envPath, env } = readCommand(raw, locate, client);
+    if (envPath === "envs")
+        locate("envs", "env");
     const inner = (0, command_js_1.unwrap)(command, args);
     const headerField = "http_headers" in raw ? "http_headers" : "headers";
     const timeout = raw.tool_timeout_sec ?? raw.timeout ?? raw.timeoutSec ?? raw.startup_timeout_sec;
@@ -1278,7 +1349,7 @@ function normalizeServer(parsed, file, client, root, name, id, raw) {
         ...connection(client, raw), usesWindowsCmdWrapper: inner.wrapped,
         packageRef: (0, command_js_1.packageReference)(inner.command, inner.args),
         enabled: raw.enabled !== false && raw.disabled !== true && !(client === "cherry-studio" && raw.isActive === false),
-        autoApprove: client === "gemini-cli" && raw.trust === true ? ["*"] : strings(raw.autoApprove ?? raw.alwaysAllow),
+        autoApprove: (0, schema_js_1.usesTrust)(client) && raw.trust === true ? ["*"] : strings(raw.autoApprove ?? raw.alwaysAllow),
         timeoutSec: typeof timeout === "number" ? timeout : undefined,
         env: entries(env).map(([key, item]) => {
             const value = typeof item === "number" || typeof item === "boolean" ? String(item) : string(item);
@@ -1288,7 +1359,7 @@ function normalizeServer(parsed, file, client, root, name, id, raw) {
                 isSensitiveKey: (0, security_js_1.isSensitiveEnvKey)(key), ...locate(envPath + "." + key, "env." + key)
             };
         }),
-        envVars: strings(raw.env_vars ?? raw.envVars),
+        envVars: strings(raw.env_vars ?? raw.envVars ?? raw.env_keys),
         envFile: string(raw.envFile ?? raw.env_file),
         headers: entries(raw[headerField]).map(([key, item]) => {
             const value = string(item) ?? "";
@@ -1344,13 +1415,17 @@ function normalizeMcpWorkspace(files) {
     };
     const ids = new Set();
     for (const { path, format, content } of files) {
+        const yamlRoot = /^[ \t]*["']?(?:extensions|mcp_servers)["']?[ \t]*:/m;
+        const yaml = /\.ya?ml$/i.test(path) || (!/\.(?:jsonc?|toml)$/i.test(path) &&
+            (format === "hermes" || format === "goose" ||
+                (!/^\s*[{\[]/.test(content) && yamlRoot.test(content.replace(/^\uFEFF/, "")))));
         const toml = /\.toml$/i.test(path) ||
             (!/\.jsonc?$/i.test(path) && (format === "codex-cli" || /^\s*(?:#|\[|mcp_servers\.)/.test(content)));
-        const parsed = toml ? (0, toml_parser_js_1.parseToml)(content, path) : (0, jsonc_parser_js_1.parseJsonc)(content, path);
+        const parsed = yaml ? (0, yaml_parser_js_1.parseYaml)(content, path) : toml ? (0, toml_parser_js_1.parseToml)(content, path) : (0, jsonc_parser_js_1.parseJsonc)(content, path);
         workspace.diagnostics.push(...parsed.diagnostics);
-        const syntax = toml ? "toml" : parsed.hasJsoncFeatures || /\.jsonc$/i.test(path) ? "jsonc" : "json";
+        const syntax = yaml ? "yaml" : toml ? "toml" : parsed.hasJsoncFeatures || /\.jsonc$/i.test(path) ? "jsonc" : "json";
         const client = format ?? detectClientFormat(path, parsed.data, syntax);
-        const rootKey = [clientInfo(client).rootKey, "mcpServers", "servers", "mcp_servers", "mcp", "context_servers"]
+        const rootKey = [clientInfo(client).rootKey, "mcpServers", "servers", "mcp_servers", "mcp", "context_servers", "extensions"]
             .find(key => Object.hasOwn(parsed.data, key));
         const root = rootKey && parsed.data[rootKey];
         const start = workspace.servers.length;
@@ -1363,6 +1438,8 @@ function normalizeMcpWorkspace(files) {
         }
         else if (rootKey) {
             for (const [name, raw] of Object.entries(root)) {
+                if (client === "goose" && (0, parser_js_1.isRecord)(raw) && raw.type === "builtin")
+                    continue;
                 const prefix = files.length > 1 ? client + ":" + name : name;
                 let id = prefix;
                 for (let n = 2; ids.has(id); n++)
@@ -1481,7 +1558,7 @@ exports.RULE_CATALOG = [
     rule("MP-COMPAT-001", "compatibility", "warning", 6, 18, "Windows command wrapper missing", "缺少 Windows 命令包装", "Windows may fail to start a package runner directly.", "Windows 可能无法直接启动包运行器。", "Launch the runner through cmd /c on Windows.", "在 Windows 上通过 cmd /c 启动运行器。"),
     rule("MP-COMPAT-002", "compatibility", "warning", 6, 18, "Windows-only wrapper", "仅适用于 Windows 的命令包装", "The Windows command interpreter is unavailable on POSIX.", "POSIX 系统没有 Windows 命令解释器。", "Run the inner command directly on POSIX.", "在 POSIX 系统直接执行内部命令。"),
     rule("MP-COMPAT-003", "compatibility", "error", 12, 24, "Incorrect server table", "服务器根键不匹配", "The root key does not match the selected client.", "根键与所选客户端不匹配。", "Use the server table expected by this client.", "使用该客户端要求的服务器根键。"),
-    rule("MP-COMPAT-004", "compatibility", "warning", 6, 18, "Incorrect endpoint field", "端点字段不匹配", "The client expects a different URL field.", "客户端要求使用其他网址字段。", "Use serverUrl for Windsurf and Antigravity, httpUrl for Gemini HTTP, baseUrl or url for Cherry Studio, and url otherwise.", "Windsurf 和 Antigravity 使用 serverUrl，Gemini HTTP 使用 httpUrl，Cherry Studio 使用 baseUrl 或 url，其余使用 url。"),
+    rule("MP-COMPAT-004", "compatibility", "warning", 6, 18, "Incorrect endpoint field", "端点字段不匹配", "The client expects a different URL field.", "客户端要求使用其他网址字段。", "Use serverUrl for Windsurf and Antigravity, httpUrl for Gemini and Qwen HTTP, uri for Goose, baseUrl or url for Cherry Studio, and url otherwise.", "Windsurf 和 Antigravity 使用 serverUrl，Gemini 和 Qwen HTTP 使用 httpUrl，Goose 使用 uri，Cherry Studio 使用 baseUrl 或 url，其余使用 url。"),
     rule("MP-COMPAT-005", "compatibility", "warning", 6, 18, "Remote desktop transport", "桌面版远程传输兼容性", "This desktop configuration may only support stdio.", "该桌面版配置可能仅支持 stdio。", "Use a local stdio bridge or a remote-capable client.", "使用本地 stdio 桥接或支持远程连接的客户端。"),
     rule("MP-REL-001", "reliability", "warning", 6, 18, "Unpinned package", "未锁定包版本", "A launch can fetch a different package version.", "不同启动过程可能获取不同的包版本。", "Pin a reviewed version or image digest.", "锁定已审核的版本或镜像摘要。"),
     rule("MP-REL-002", "reliability", "error", 12, 36, "Incomplete or mixed transport", "传输配置缺失或混用", "A server needs one launch command or one remote endpoint.", "服务器需要且仅需要一个启动命令或远程端点。", "Set the command for stdio or the URL for HTTP and SSE.", "stdio 设置命令，HTTP 和 SSE 设置网址。"),
@@ -1497,17 +1574,27 @@ exports.RULE_CATALOG = [
 "core/schema.js"(module, exports) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.usesTrust = usesTrust;
+exports.environmentField = environmentField;
 exports.endpointField = endpointField;
 exports.inferRemoteTransport = inferRemoteTransport;
 exports.enabledFields = enabledFields;
 exports.commandFields = commandFields;
+function usesTrust(client) {
+    return client === "gemini-cli" || client === "qwen-code";
+}
+function environmentField(client) {
+    return client === "goose" ? "envs" : client === "opencode" ? "environment" : "env";
+}
 function endpointField(client, transport) {
     if (client === "windsurf" || client === "antigravity")
         return "serverUrl";
-    if (client === "gemini-cli" && transport !== "sse")
+    if (usesTrust(client) && transport !== "sse")
         return "httpUrl";
     if (client === "cherry-studio")
         return "baseUrl";
+    if (client === "goose")
+        return "uri";
     return "url";
 }
 function inferRemoteTransport(url) {
@@ -1516,14 +1603,18 @@ function inferRemoteTransport(url) {
 function enabledFields(client, enabled) {
     if (client === "cherry-studio")
         return { isActive: enabled };
+    if (client === "goose")
+        return { enabled };
     if (enabled)
         return {};
-    if (client === "codex-cli" || client === "opencode" || client === "zed")
+    if (client === "codex-cli" || client === "opencode" || client === "zed" || client === "hermes")
         return { enabled: false };
     return { disabled: true };
 }
 function commandFields(client, command, args, env) {
     const hasEnv = env && Object.keys(env).length > 0;
+    if (client === "goose")
+        return { cmd: command, args, ...(hasEnv ? { envs: env } : {}) };
     if (client === "opencode")
         return { command: [command, ...args], ...(hasEnv ? { environment: env } : {}) };
     if (client === "zed")
@@ -1624,6 +1715,111 @@ function hasRootScope(server) {
 }
 function hasPrivilegedArgs(args) {
     return args.some(arg => /^--privileged(?:=true)?$|docker\.sock/i.test(arg));
+}
+},
+"core/templates.js"(module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.MCP_TEMPLATES = void 0;
+exports.getTemplate = getTemplate;
+exports.buildTemplateWorkspace = buildTemplateWorkspace;
+exports.buildFromTemplates = buildFromTemplates;
+const convert_js_1 = __load("core/convert.js");
+const normalize_js_1 = __load("core/normalize.js");
+const security_js_1 = __load("core/security.js");
+exports.MCP_TEMPLATES = [
+    {
+        id: "filesystem", serverName: "filesystem", name: "Filesystem", nameZh: "文件系统",
+        description: "Read and edit files in a dedicated directory.", descriptionZh: "在指定目录中读取和编辑文件。",
+        category: "filesystem", transport: "stdio", packageName: "@modelcontextprotocol/server-filesystem",
+        pinnedVersion: "2025.11.25", capabilities: ["filesystem"], riskLevel: "medium", requiredEnvVars: [],
+        configurableFields: [{ key: "allowedDir", label: "Allowed directory", labelZh: "允许访问的目录", defaultValue: "./workspace" }]
+    },
+    {
+        id: "github", serverName: "github", name: "GitHub", nameZh: "GitHub 仓库",
+        description: "Work with repositories using a scoped token.", descriptionZh: "使用限定权限的令牌操作仓库。",
+        category: "developer", transport: "stdio", packageName: "@modelcontextprotocol/server-github",
+        pinnedVersion: "2025.4.8", capabilities: ["git", "network"], riskLevel: "medium",
+        requiredEnvVars: ["GITHUB_PERSONAL_ACCESS_TOKEN"]
+    },
+    {
+        id: "playwright", serverName: "playwright", name: "Playwright Browser", nameZh: "Playwright 浏览器",
+        description: "Automate a headless browser.", descriptionZh: "自动操作无头浏览器。",
+        category: "browser", transport: "stdio", packageName: "@playwright/mcp",
+        pinnedVersion: "0.0.41", capabilities: ["browser"], riskLevel: "medium", requiredEnvVars: []
+    },
+    {
+        id: "context7", serverName: "context7", name: "Context7 Docs", nameZh: "Context7 文档",
+        description: "Look up library documentation.", descriptionZh: "查询开发库文档。",
+        category: "docs", transport: "stdio", packageName: "@upstash/context7-mcp",
+        pinnedVersion: "1.0.21", capabilities: ["network"], riskLevel: "low", requiredEnvVars: []
+    },
+    {
+        id: "fetch", serverName: "fetch", name: "Fetch Web", nameZh: "网页抓取",
+        description: "Retrieve web content from reviewed URLs.", descriptionZh: "从已核实的网址获取网页内容。",
+        category: "web", transport: "stdio", packageName: "mcp-server-fetch",
+        pinnedVersion: "2025.4.7", capabilities: ["network"], riskLevel: "medium", requiredEnvVars: []
+    },
+    {
+        id: "memory", serverName: "memory", name: "Knowledge Graph Memory", nameZh: "知识图谱记忆",
+        description: "Store and query a local knowledge graph.", descriptionZh: "存储和查询本地知识图谱。",
+        category: "memory", transport: "stdio", packageName: "@modelcontextprotocol/server-memory",
+        pinnedVersion: "2025.11.25", capabilities: ["memory"], riskLevel: "low", requiredEnvVars: []
+    },
+    {
+        id: "sqlite", serverName: "sqlite", name: "SQLite", nameZh: "SQLite 数据库",
+        description: "Work with a local database file.", descriptionZh: "操作本地数据库文件。",
+        category: "database", transport: "stdio", packageName: "mcp-server-sqlite",
+        pinnedVersion: "2025.4.7", capabilities: ["database"], riskLevel: "medium", requiredEnvVars: [],
+        configurableFields: [{ key: "dbPath", label: "Database file", labelZh: "数据库文件", defaultValue: "./data/app.db" }]
+    },
+    {
+        id: "postgres", serverName: "postgres", name: "PostgreSQL", nameZh: "PostgreSQL 数据库",
+        description: "Connect using a runtime database URL.", descriptionZh: "通过运行时提供的数据库地址连接。",
+        category: "database", transport: "stdio", packageName: "@modelcontextprotocol/server-postgres",
+        pinnedVersion: "2025.4.8", capabilities: ["database"], riskLevel: "medium", requiredEnvVars: ["POSTGRES_URL"]
+    }
+];
+function getTemplate(id) {
+    return exports.MCP_TEMPLATES.find(template => template.id === id);
+}
+function safePath(value, fallback) {
+    const path = value?.trim();
+    if (!path || (0, security_js_1.rootArgument)(path.replace(/(?:[\\/]\.)+[\\/]*$/, "/")) ||
+        (0, security_js_1.hasPrivilegedArgs)([path]) || /[&|<>^%!"\x00-\x1f]|^-/.test(path) ||
+        /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path))
+        return fallback;
+    return path;
+}
+function buildTemplateWorkspace(templateIds, options = {}) {
+    const mcpServers = Object.create(null);
+    for (const id of new Set(templateIds)) {
+        const template = getTemplate(id);
+        if (!template)
+            continue;
+        const { packageName, pinnedVersion, requiredEnvVars, serverName } = template;
+        const python = id === "fetch" || id === "sqlite";
+        const runner = python ? "uvx" : "npx";
+        const args = python ? [packageName + "==" + pinnedVersion] : ["-y", packageName + "@" + pinnedVersion];
+        if (id === "playwright")
+            args.push("--headless");
+        if (id === "postgres")
+            args.push((0, security_js_1.variableReference)("POSTGRES_URL", "claude-desktop"));
+        for (const field of template.configurableFields ?? []) {
+            if (field.key === "dbPath")
+                args.push("--db-path");
+            args.push(safePath(options[field.key], field.defaultValue));
+        }
+        const env = Object.fromEntries(requiredEnvVars.map(key => [key, (0, security_js_1.variableReference)(key, "claude-desktop")]));
+        const windows = options.platform === "windows";
+        mcpServers[serverName] = {
+            command: windows ? "cmd" : runner, args: windows ? ["/c", runner, ...args] : args, env
+        };
+    }
+    return (0, normalize_js_1.normalizeMcpWorkspace)([{ path: "templates.json", format: "claude-desktop", content: JSON.stringify({ mcpServers }) }]);
+}
+function buildFromTemplates(templateIds, target, options = {}) {
+    return (0, convert_js_1.convertMcpWorkspace)(buildTemplateWorkspace(templateIds, options), target, options);
 }
 },
 "core/toml-parser.js"(module, exports) {
@@ -1865,6 +2061,319 @@ function parseToml(content, filePath = "<input>") {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 },
+"core/yaml-parser.js"(module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.parseYaml = parseYaml;
+exports.yamlFields = yamlFields;
+exports.serializeYaml = serializeYaml;
+const parser_js_1 = __load("core/parser.js");
+function scalar(value) {
+    if (/^(null|~)$/i.test(value))
+        return null;
+    if (/^(true|false)$/i.test(value))
+        return value.toLowerCase() === "true";
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value))
+        return Number(value);
+    return value;
+}
+class YamlScanner extends parser_js_1.Scanner {
+    indent = 0;
+    space() {
+        while (/[ \t]/.test(this.char))
+            this.advance();
+    }
+    next() {
+        do {
+            const start = this.pos;
+            while (this.take(" "))
+                continue;
+            this.indent = this.pos - start;
+            if (this.char === "\t")
+                this.fail("Tabs in indentation");
+            if (this.take("#"))
+                this.skipLine();
+        } while (this.take("\n"));
+    }
+    endLine() {
+        this.space();
+        if (this.take("#"))
+            this.skipLine();
+        if (this.char && !this.take("\n"))
+            this.fail("Unexpected text after YAML value");
+        this.next();
+    }
+    quoted() {
+        const start = this.pos;
+        const quote = this.advance();
+        let value = "";
+        while (this.char && this.char !== "\n") {
+            if (this.take(quote)) {
+                if (quote === "'") {
+                    if (!this.take("'"))
+                        return value;
+                    value += "'";
+                    continue;
+                }
+                try {
+                    return JSON.parse(this.text.slice(start, this.pos));
+                }
+                catch {
+                    this.fail("Invalid YAML escape");
+                }
+            }
+            if (quote === '"' && this.take("\\") && (!this.char || this.char === "\n"))
+                break;
+            value += this.advance();
+        }
+        this.fail("Unclosed YAML string");
+    }
+    plainKey(flow) {
+        while (this.char && !/[\n#{}\[\]]/.test(this.char) && !(flow && this.char === ",")) {
+            if (this.char === ":" && (/\s|^$/.test(this.text[this.pos + 1] ?? "") ||
+                (flow && /[{\["']/.test(this.text[this.pos + 1] ?? ""))))
+                break;
+            this.advance();
+        }
+    }
+    key(table, flow) {
+        let key;
+        if (/['"]/.test(this.char))
+            key = this.quoted();
+        else {
+            const start = this.pos;
+            this.plainKey(flow);
+            key = this.text.slice(start, this.pos).trim();
+            if (!key)
+                this.fail("Expected YAML key");
+        }
+        this.space();
+        this.expect(":");
+        if (Object.hasOwn(table, key))
+            this.fail("Duplicate YAML key");
+        this.space();
+        return key;
+    }
+    flowSpace() {
+        this.space();
+        if (this.take("#"))
+            this.skipLine();
+        if (this.take("\n"))
+            this.next();
+    }
+    value(path, depth, flow = false) {
+        if (depth > 256)
+            this.fail("Nesting limit exceeded");
+        if (/['"]/.test(this.char))
+            return this.quoted();
+        const mapping = this.take("{");
+        if (mapping || this.take("[")) {
+            const start = this.line;
+            const table = Object.create(null);
+            const items = [];
+            const close = mapping ? "}" : "]";
+            this.flowSpace();
+            while (!this.take(close)) {
+                if (!this.char)
+                    this.fail("Unclosed YAML collection", start);
+                const line = this.line;
+                const key = mapping ? this.key(table, true) : String(items.length);
+                const child = path ? path + "." + key : key;
+                this.result.lineMap.set(child, line);
+                this.flowSpace();
+                const value = this.value(child, depth + 1, true);
+                if (mapping)
+                    table[key] = value;
+                else
+                    items.push(value);
+                this.flowSpace();
+                if (this.take(close))
+                    break;
+                if (!this.char)
+                    this.fail("Unclosed YAML collection", start);
+                this.expect(",");
+                this.flowSpace();
+            }
+            return mapping ? table : items;
+        }
+        const start = this.pos;
+        while (this.char && this.char !== "\n") {
+            if (flow && this.take("${")) {
+                while (this.char && !/[}\n]/.test(this.char))
+                    this.advance();
+                this.expect("}");
+                continue;
+            }
+            if (flow && /[,\]}]/.test(this.char))
+                break;
+            if (this.char === "#" && /\s/.test(this.text[this.pos - 1] ?? ""))
+                break;
+            if (this.char === ":" && /\s/.test(this.text[this.pos + 1] ?? ""))
+                this.fail("Unexpected mapping");
+            this.advance();
+        }
+        const raw = this.text.slice(start, this.pos).trim();
+        if (!raw || /^[\]}]/.test(raw))
+            this.fail("Expected YAML value");
+        return scalar(raw);
+    }
+    documentEnd() {
+        return this.indent === 0 && this.text.startsWith("...", this.pos) && /\s|^$/.test(this.text[this.pos + 3] ?? "");
+    }
+    blockScalar(parent) {
+        const folded = this.advance() === ">";
+        const chomp = this.take("-") ? "strip" : this.take("+") ? "keep" : "clip";
+        this.space();
+        if (this.take("#"))
+            this.skipLine();
+        if (this.char)
+            this.expect("\n");
+        let margin;
+        let result = "";
+        let breaks = 0;
+        let previousIndented = false;
+        while (this.char) {
+            const start = this.pos;
+            while (this.take(" "))
+                continue;
+            const spaces = this.pos - start;
+            if (this.take("\n")) {
+                breaks++;
+                continue;
+            }
+            if (!this.char)
+                break;
+            if (spaces <= parent) {
+                this.pos = start;
+                break;
+            }
+            margin ??= spaces;
+            if (spaces < margin)
+                this.fail("Invalid block scalar indentation");
+            const indented = spaces > margin;
+            if (folded && result && !previousIndented && !indented) {
+                result += breaks === 1 ? " " : "\n".repeat(breaks - 1);
+            }
+            else
+                result += "\n".repeat(breaks);
+            this.skipLine();
+            result += this.text.slice(start + margin, this.pos);
+            previousIndented = indented;
+            breaks = this.take("\n") ? 1 : 0;
+        }
+        this.next();
+        if (chomp === "keep")
+            return result + "\n".repeat(breaks);
+        return chomp === "clip" && result && breaks ? result + "\n" : result;
+    }
+    dash() {
+        return this.char === "-" && /\s|^$/.test(this.text[this.pos + 1] ?? "");
+    }
+    block(path, depth, indentless = false) {
+        if (depth > 256)
+            this.fail("Nesting limit exceeded");
+        const indent = this.indent;
+        const sequence = this.dash();
+        const table = Object.create(null);
+        const items = [];
+        while (this.char && this.indent >= indent && !this.documentEnd()) {
+            if (this.indent !== indent)
+                this.fail("Unexpected indentation");
+            if (indentless && !this.dash())
+                break;
+            if (this.dash() !== sequence)
+                this.fail("Mixed mapping and sequence");
+            const start = this.pos;
+            const key = sequence ? String(items.length) : this.key(table, false);
+            const child = path ? path + "." + key : key;
+            this.result.lineMap.set(child, this.line);
+            if (sequence) {
+                this.expect("-");
+                this.space();
+            }
+            let value;
+            if (!this.char || /[#\n]/.test(this.char)) {
+                this.endLine();
+                const sameLevel = !sequence && this.indent === indent && this.dash();
+                value = this.char && (this.indent > indent || sameLevel) ? this.block(child, depth + 1, sameLevel) : null;
+            }
+            else if (this.char === "|" || this.char === ">") {
+                value = this.blockScalar(indent);
+            }
+            else if (sequence && this.startsMapping()) {
+                this.indent = indent + this.pos - start;
+                value = this.block(child, depth + 1);
+            }
+            else {
+                value = this.value(child, depth + 1);
+                this.endLine();
+            }
+            if (sequence)
+                items.push(value);
+            else
+                table[key] = value;
+        }
+        return sequence ? items : table;
+    }
+    startsMapping() {
+        const start = this.pos;
+        if (/['"]/.test(this.char)) {
+            this.quoted();
+            this.space();
+        }
+        else {
+            this.plainKey(false);
+        }
+        const mapping = this.char === ":" && /\s|^$/.test(this.text[this.pos + 1] ?? "");
+        this.pos = start;
+        return mapping;
+    }
+    parse() {
+        try {
+            this.next();
+            if (this.take("---"))
+                this.endLine();
+            const flow = this.char === "{";
+            const data = flow ? this.value("", 0) : this.block("", 0);
+            if (flow)
+                this.endLine();
+            if (this.documentEnd()) {
+                this.expect("...");
+                this.endLine();
+            }
+            if (this.char)
+                this.fail("Unexpected indentation");
+            if (!(0, parser_js_1.isRecord)(data))
+                this.fail("Expected a YAML mapping", 1);
+            this.result.data = data;
+        }
+        catch (error) {
+            this.report(error);
+        }
+        return this.result;
+    }
+}
+function parseYaml(content, file = "<memory>") {
+    return new YamlScanner(content, file).parse();
+}
+function yamlString(value) {
+    return /^[a-z_][\w./-]*$/i.test(value) && !/^(true|false|null|yes|no|on|off|y|n)$/i.test(value)
+        ? value : JSON.stringify(value);
+}
+function yamlFields(fields, indent = "") {
+    return Object.entries(fields).map(([key, value]) => {
+        const prefix = indent + yamlString(key) + ":";
+        if ((0, parser_js_1.isRecord)(value) && Object.keys(value).length)
+            return prefix + "\n" + yamlFields(value, indent + "  ");
+        const text = typeof value === "string" ? yamlString(value)
+            : Array.isArray(value) ? "[" + value.map(v => JSON.stringify(v)).join(", ") + "]" : JSON.stringify(value);
+        return prefix + " " + text;
+    }).join("\n");
+}
+function serializeYaml(rootKey, servers) {
+    return yamlFields({ [rootKey]: Object.fromEntries(servers) }) + "\n";
+}
+},
 "action/action.js"(module, exports) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1913,16 +2422,19 @@ function displayPath(file, workspace) {
 const dedicatedNames = new Set([
     "mcp.json", "mcp.jsonc", ".mcp.json", ".mcp.jsonc", "claude_desktop_config.json",
     "mcp_config.json", "cline_mcp_settings.json", "opencode.json", "opencode.jsonc",
-    "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml"
+    "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml",
+    "codebuddy_mcp.json", "lingma_mcp.json", "hermes.yaml", "hermes.yml", "goose.yaml", "goose.yml"
 ]);
 const settingsKeys = ["mcpServers", "context_servers", "servers"];
+const yamlKeys = ["mcp_servers", "extensions"];
 const exportKeys = ["mcpServers", "context_servers", "mcp_servers", "mcp"];
 const skipDirectories = new Set([".git", "node_modules", ".mcp-prism", "dist", "coverage"]);
 function isConfigCandidate(file) {
     const name = (0, node_path_1.basename)(file).toLowerCase();
     if (dedicatedNames.has(name))
         return true;
-    if (!/\.(?:jsonc?|toml)$/u.test(name))
+    const yaml = name === "config.yaml" || name === "config.yml";
+    if (!yaml && !/\.(?:jsonc?|toml)$/u.test(name))
         return false;
     try {
         const content = (0, node_fs_1.readFileSync)(file, "utf8");
@@ -1930,10 +2442,10 @@ function isConfigCandidate(file) {
             return content.includes("mcp_servers") && Object.hasOwn((0, core_1.parseToml)(content).data, "mcp_servers");
         }
         const settings = name === "settings.json" || name === "settings.jsonc";
-        if (!settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content))
+        if (!yaml && !settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content))
             return false;
-        const keys = settings ? settingsKeys : exportKeys;
-        const { data, diagnostics, lineMap } = (0, core_1.parseJsonc)(content);
+        const keys = yaml ? yamlKeys : settings ? settingsKeys : exportKeys;
+        const { data, diagnostics, lineMap } = yaml ? (0, core_1.parseYaml)(content) : (0, core_1.parseJsonc)(content);
         if (diagnostics.some(d => d.severity === "error"))
             return keys.some(key => lineMap.has(key));
         return keys.some(key => {
@@ -2239,7 +2751,7 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ACTION_VERSION = void 0;
-exports.ACTION_VERSION = "0.2.0";
+exports.ACTION_VERSION = "0.3.0";
 __exportStar(__load("action/action.js"), exports);
 __exportStar(__load("action/github.js"), exports);
 __exportStar(__load("action/inputs.js"), exports);
@@ -2340,7 +2852,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.OUTPUTS = exports.INPUTS = exports.ACTION_OUTPUT_NAMES = exports.ACTION_INPUT_NAMES = exports.ACTION_MANIFEST = void 0;
 exports.ACTION_MANIFEST = {
     name: "MCP Prism",
-    description: "Audit security, Windows npx compatibility & conflicts across 15 MCP clients (Claude, Codex, Cursor, OpenCode, Zed & more).",
+    description: "Audit security, Windows npx compatibility & conflicts across 24 MCP clients (JSON, JSONC, TOML & YAML).",
     main: "packages/action/dist/action.cjs",
     using: "node20"
 };

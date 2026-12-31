@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
-  analyzeMcp, diffReports, formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, parseJsonc, parseToml,
+  analyzeMcp, diffReports, formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, parseJsonc, parseToml, parseYaml,
   type AnalysisReport, type DiffReport, type McpFileInput
 } from "@mcp-prism/core";
 import { InputError, parseInputs, type ActionInputs } from "./inputs.js";
@@ -45,25 +45,28 @@ function displayPath(file: string, workspace: string): string {
 const dedicatedNames = new Set([
   "mcp.json", "mcp.jsonc", ".mcp.json", ".mcp.jsonc", "claude_desktop_config.json",
   "mcp_config.json", "cline_mcp_settings.json", "opencode.json", "opencode.jsonc",
-  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml"
+  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml",
+  "codebuddy_mcp.json", "lingma_mcp.json", "hermes.yaml", "hermes.yml", "goose.yaml", "goose.yml"
 ]);
 const settingsKeys = ["mcpServers", "context_servers", "servers"];
+const yamlKeys = ["mcp_servers", "extensions"];
 const exportKeys = ["mcpServers", "context_servers", "mcp_servers", "mcp"];
 const skipDirectories = new Set([".git", "node_modules", ".mcp-prism", "dist", "coverage"]);
 
 function isConfigCandidate(file: string): boolean {
   const name = basename(file).toLowerCase();
   if (dedicatedNames.has(name)) return true;
-  if (!/\.(?:jsonc?|toml)$/u.test(name)) return false;
+  const yaml = name === "config.yaml" || name === "config.yml";
+  if (!yaml && !/\.(?:jsonc?|toml)$/u.test(name)) return false;
   try {
     const content = readFileSync(file, "utf8");
     if (name.endsWith(".toml")) {
       return content.includes("mcp_servers") && Object.hasOwn(parseToml(content).data, "mcp_servers");
     }
     const settings = name === "settings.json" || name === "settings.jsonc";
-    if (!settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content)) return false;
-    const keys = settings ? settingsKeys : exportKeys;
-    const { data, diagnostics, lineMap } = parseJsonc(content);
+    if (!yaml && !settings && !/mcpServers|mcp_servers|context_servers|"mcp"\s*:/u.test(content)) return false;
+    const keys = yaml ? yamlKeys : settings ? settingsKeys : exportKeys;
+    const { data, diagnostics, lineMap } = yaml ? parseYaml(content) : parseJsonc(content);
     // A syntax error can leave only the root key's location available for auditing.
     if (diagnostics.some(d => d.severity === "error")) return keys.some(key => lineMap.has(key));
     return keys.some(key => {

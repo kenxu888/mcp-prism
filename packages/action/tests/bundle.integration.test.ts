@@ -2,7 +2,7 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { clientWorkspace, testDirectory } from "./support.js";
+import { clientWorkspace, testDirectory, writeConfig } from "./support.js";
 
 describe("standalone action bundle", () => {
   it("runs with only Node.js and the bundled core", () => {
@@ -28,6 +28,24 @@ describe("standalone action bundle", () => {
       { path: ".gemini/settings.json", format: "gemini-cli" },
       { path: ".zed/settings.json", format: "zed" },
       { path: "opencode.jsonc", format: "opencode" }
+    ]);
+  });
+
+  it("auto-discovers mixed JSON, TOML and YAML in the standalone bundle", () => {
+    const root = testDirectory();
+    writeConfig(root, ".codebuddy/mcp.json", '{"mcpServers":{"buddy":{"command":"node"}}}');
+    writeConfig(root, ".codex/config.toml", '[mcp_servers.tools]\ncommand = "node"');
+    writeConfig(root, "config.yml", "mcp_servers:\n  local:\n    command: node");
+    writeConfig(root, "app/config.yaml", "app: demo");
+    const result = spawnBundle(root, { INPUT_ANNOTATE: "false" });
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("server-count=3");
+    const reportPath = result.output.match(/^report-json-path=(.+)$/m)![1]!;
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    expect(report.workspace.files).toMatchObject([
+      { path: ".codebuddy/mcp.json", format: "workbuddy" },
+      { path: ".codex/config.toml", format: "codex-cli" },
+      { path: "config.yml", format: "hermes" }
     ]);
   });
 
