@@ -1,8 +1,8 @@
 {
   "name": "mcp-prism",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Zero-dependency 15-client MCP config converter (Claude, Codex TOML, Cursor, VS Code, Windsurf, Cline, Antigravity, Gemini CLI, OpenCode, Zed, Roo Code, Trae, Kiro, Cherry Studio), security & Windows npx auditor, topology visualizer & diff toolkit",
+  "description": "Zero-dependency 24-client MCP config converter (JSON, JSONC, TOML & YAML), 8 safe official MCP templates, security & Windows npx auditor, topology visualizer & diff toolkit",
   "license": "MIT",
   "homepage": "https://kenxu888.github.io/mcp-prism/",
   "repository": {
