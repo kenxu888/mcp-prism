@@ -3,19 +3,20 @@ export type Severity = "error" | "warning" | "info";
 export type AuditCategory = "security" | "compatibility" | "reliability" | "conflicts" | "hygiene";
 export type ClientFormat =
   | "claude-desktop" | "claude-code" | "codex-cli" | "cursor" | "vscode" | "windsurf" | "cline"
-  | "antigravity" | "gemini-cli" | "opencode" | "zed" | "roo-code" | "trae" | "kiro" | "cherry-studio";
-export type UrlField = "url" | "serverUrl" | "httpUrl" | "baseUrl";
+  | "antigravity" | "gemini-cli" | "opencode" | "zed" | "roo-code" | "trae" | "kiro" | "cherry-studio"
+  | "workbuddy" | "qwen-code" | "qoder" | "comate" | "hermes" | "goose" | "kilo-code" | "lm-studio" | "jetbrains-ai";
+export type UrlField = "url" | "serverUrl" | "httpUrl" | "baseUrl" | "uri";
 export type TransportKind = "stdio" | "http" | "sse" | "unknown";
 export type CapabilityDomain = "shell" | "filesystem" | "database" | "network" | "browser" | "git" | "cloud" | "memory" | "other";
 export type RiskLevel = "high" | "medium" | "low";
 export type TargetPlatform = "auto" | "windows" | "posix";
-export type ConfigSyntax = "json" | "jsonc" | "toml";
+export type ConfigSyntax = "json" | "jsonc" | "toml" | "yaml";
 
 export interface ClientMetadata {
   id: ClientFormat;
   label: string;
   labelZh: string;
-  syntax: "json" | "toml";
+  syntax: "json" | "toml" | "yaml";
   defaultPath: string;
   rootKey: string;
 }
@@ -210,7 +211,7 @@ export interface ConversionNote {
 
 export interface ConversionResult {
   target: ClientFormat;
-  syntax: "json" | "toml";
+  syntax: "json" | "toml" | "yaml";
   output: string;
   serverCount: number;
   notes: ConversionNote[];
@@ -261,4 +262,35 @@ export interface DiffReport {
   newFindings: AuditFinding[];
   resolvedFindings: AuditFinding[];
   newlyAddedHighRisk: string[];
+}
+
+export type TemplateCategory = "filesystem" | "developer" | "browser" | "docs" | "web" | "memory" | "database";
+
+export interface McpTemplateDefinition {
+  id: string;
+  serverName: string;
+  name: string;
+  nameZh: string;
+  description: string;
+  descriptionZh: string;
+  category: TemplateCategory;
+  transport: TransportKind;
+  packageName: string;
+  pinnedVersion: string;
+  capabilities: CapabilityDomain[];
+  riskLevel: RiskLevel;
+  requiredEnvVars: string[];
+  configurableFields?: Array<{
+    key: "allowedDir" | "dbPath";
+    label: string;
+    labelZh: string;
+    defaultValue: string;
+  }>;
+}
+
+export interface TemplateBuildOptions {
+  platform?: TargetPlatform;
+  redactSecrets?: boolean;
+  allowedDir?: string;
+  dbPath?: string;
 }

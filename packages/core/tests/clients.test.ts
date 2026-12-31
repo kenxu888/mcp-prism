@@ -44,12 +44,12 @@ const native = [
   }
 ] as const;
 
-describe("v0.2 client schemas", () => {
-  it("exposes 15 unique clients and the report version", () => {
-    expect(CORE_VERSION).toBe("0.2.0");
-    expect(analyzeMcp([]).version).toBe("0.2.0");
-    expect(CLIENT_FORMATS).toHaveLength(15);
-    expect(new Set(CLIENT_FORMATS.map(c => c.id)).size).toBe(15);
+describe("v0.3 client schemas", () => {
+  it("exposes 24 unique clients and the report version", () => {
+    expect(CORE_VERSION).toBe("0.3.0");
+    expect(analyzeMcp([]).version).toBe("0.3.0");
+    expect(CLIENT_FORMATS).toHaveLength(24);
+    expect(new Set(CLIENT_FORMATS.map(c => c.id)).size).toBe(24);
     expect(CLIENT_FORMATS.every(c => c.label && c.labelZh)).toBe(true);
   });
 
@@ -211,7 +211,7 @@ describe("commandFields", () => {
 });
 
 describe("multi-hop conversions", () => {
-  const route: ClientFormat[] = ["opencode", "zed", "codex-cli", "gemini-cli", "cherry-studio"];
+  const route: ClientFormat[] = ["goose", "hermes", "qwen-code", "opencode", "zed", "codex-cli", "gemini-cli", "cherry-studio"];
   it.each([route, [...route].reverse()].map(clients => ({ clients })))("preserves launch and endpoint data (%#)", ({ clients }) => {
     const env = { ...local.env, ALIAS: "$" + "{ORIGIN}", DIR: "$" + "{HOME}/work", PLAIN: "blue" };
     const data = {
@@ -234,5 +234,18 @@ describe("multi-hop conversions", () => {
       }
     }
     expect(JSON.parse(input.content)).toEqual({ mcpServers: data });
+  });
+});
+
+describe("additional client hints", () => {
+  it.each([
+    ["workbuddy", "workbuddy"], ["codebuddy", "workbuddy"], ["qwen", "qwen-code"],
+    ["lingma", "qoder"], ["qoder", "qoder"], ["comate", "comate"], ["openclaw", "hermes"],
+    ["hermes", "hermes"], ["goose", "goose"], ["kilocode", "kilo-code"], ["kilo-code", "kilo-code"],
+    ["lmstudio", "lm-studio"], ["lm-studio", "lm-studio"], ["junie", "jetbrains-ai"], ["jetbrains", "jetbrains-ai"]
+  ])("recognizes %s in paths and export names", (hint, id) => {
+    for (const path of ["." + hint + "/export.json", hint + "-backup.jsonc"]) {
+      expect(detectClientFormat(path, { mcpServers: {} }, "json")).toBe(id);
+    }
   });
 });

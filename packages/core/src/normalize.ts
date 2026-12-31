@@ -1,9 +1,10 @@
 import { capabilities, packageReference, risk, unwrap } from "./command.js";
 import { parseJsonc } from "./jsonc-parser.js";
 import { isRecord } from "./parser.js";
-import { endpointField, inferRemoteTransport } from "./schema.js";
+import { endpointField, inferRemoteTransport, usesTrust } from "./schema.js";
 import { authEnvField, isSensitiveEnvKey, sanitizeUrl, sensitiveHeader, variables } from "./security.js";
 import { parseToml } from "./toml-parser.js";
+import { parseYaml } from "./yaml-parser.js";
 import type {
   ClientFormat, ClientMetadata, ConfigSyntax, McpFileInput, NormalizedMcpServer,
   NormalizedMcpWorkspace, ParseResult, SourceLocation, TransportKind, UrlField
@@ -24,7 +25,16 @@ export const CLIENT_FORMATS: readonly ClientMetadata[] = [
   { id: "roo-code", label: "Roo Code", labelZh: "Roo Code", syntax: "json", defaultPath: ".roo/mcp.json", rootKey: "mcpServers" },
   { id: "trae", label: "Trae", labelZh: "Trae", syntax: "json", defaultPath: ".trae/mcp.json", rootKey: "mcpServers" },
   { id: "kiro", label: "Kiro", labelZh: "Kiro", syntax: "json", defaultPath: ".kiro/settings/mcp.json", rootKey: "mcpServers" },
-  { id: "cherry-studio", label: "Cherry Studio", labelZh: "Cherry Studio", syntax: "json", defaultPath: "cherry_studio_mcp.json", rootKey: "mcpServers" }
+  { id: "cherry-studio", label: "Cherry Studio", labelZh: "Cherry Studio", syntax: "json", defaultPath: "cherry_studio_mcp.json", rootKey: "mcpServers" },
+  { id: "workbuddy", label: "WorkBuddy / CodeBuddy", labelZh: "WorkBuddy / CodeBuddy", syntax: "json", defaultPath: ".codebuddy/mcp.json", rootKey: "mcpServers" },
+  { id: "qwen-code", label: "Qwen Code", labelZh: "Qwen Code（通义千问）", syntax: "json", defaultPath: "~/.qwen/settings.json", rootKey: "mcpServers" },
+  { id: "qoder", label: "Qoder / Lingma", labelZh: "Qoder / 通义灵码", syntax: "json", defaultPath: ".qoder/mcp.json", rootKey: "mcpServers" },
+  { id: "comate", label: "Baidu Comate", labelZh: "文心快码 Comate", syntax: "json", defaultPath: ".comate/mcp.json", rootKey: "mcpServers" },
+  { id: "hermes", label: "Hermes / OpenClaw", labelZh: "Hermes / OpenClaw", syntax: "yaml", defaultPath: "~/.hermes/config.yaml", rootKey: "mcp_servers" },
+  { id: "goose", label: "Goose", labelZh: "Goose（Block）", syntax: "yaml", defaultPath: "~/.config/goose/config.yaml", rootKey: "extensions" },
+  { id: "kilo-code", label: "Kilo Code", labelZh: "Kilo Code", syntax: "json", defaultPath: ".kilocode/mcp.json", rootKey: "mcpServers" },
+  { id: "lm-studio", label: "LM Studio", labelZh: "LM Studio", syntax: "json", defaultPath: "~/.lmstudio/mcp.json", rootKey: "mcpServers" },
+  { id: "jetbrains-ai", label: "JetBrains AI / Junie", labelZh: "JetBrains AI / Junie", syntax: "json", defaultPath: ".junie/mcp/mcp.json", rootKey: "mcpServers" }
 ];
 
 export function clientInfo(format: ClientFormat): ClientMetadata {
@@ -37,11 +47,22 @@ const configPaths = CLIENT_FORMATS.map(({ id, defaultPath }) => ({
 }));
 const namedExports = new Map<string, ClientFormat>([
   ...CLIENT_FORMATS.map(({ id }) => [id + ".json", id] as const),
+  ["hermes.yaml", "hermes"], ["hermes.yml", "hermes"], ["goose.yaml", "goose"], ["goose.yml", "goose"],
+  ["lingma_mcp.json", "qoder"], ["codebuddy_mcp.json", "workbuddy"],
   ["gemini.json", "gemini-cli"], ["cherry.json", "cherry-studio"],
   ["zed-settings.json", "zed"], ["roo_mcp_settings.json", "roo-code"]
 ]);
 
 function clientKeyword(file: string): ClientFormat | undefined {
+  if (/workbuddy|codebuddy/.test(file)) return "workbuddy";
+  if (file.includes("qwen")) return "qwen-code";
+  if (/qoder|lingma/.test(file)) return "qoder";
+  if (file.includes("comate")) return "comate";
+  if (/hermes|openclaw/.test(file)) return "hermes";
+  if (file.includes("goose")) return "goose";
+  if (/kilo-?code/.test(file)) return "kilo-code";
+  if (/lm-?studio/.test(file)) return "lm-studio";
+  if (/junie|jetbrains/.test(file)) return "jetbrains-ai";
   if (file.includes("antigravity")) return "antigravity";
   if (file.includes("gemini")) return "gemini-cli";
   if (/(^|[^a-z0-9])zed([^a-z0-9]|$)/.test(file)) return "zed";
@@ -63,10 +84,16 @@ export function detectClientFormat(path: string, parsed: Record<string, unknown>
   const name = file.slice(file.lastIndexOf("/") + 1);
   const explicit = configPaths.find(({ suffix }) => file.endsWith(suffix))?.id ?? namedExports.get(name);
   if (explicit) return explicit;
+  if (syntax === "yaml" || /\.ya?ml$/.test(file)) {
+    if (Object.hasOwn(parsed, "extensions")) return "goose";
+    if (Object.hasOwn(parsed, "mcp_servers")) return "hermes";
+    return file.includes("goose") ? "goose" : "hermes";
+  }
   if (isRecord(parsed.mcp)) return "opencode";
   if (isRecord(parsed.context_servers)) return "zed";
   if (Object.hasOwn(parsed, "servers")) return "vscode";
   if (Object.hasOwn(parsed, "mcp_servers")) return "codex-cli";
+  if (isRecord(parsed.extensions) && !Object.hasOwn(parsed, "mcpServers")) return "goose";
   const hint = clientKeyword(name) ?? clientKeyword(file);
   if (hint) return hint;
   if (isRecord(parsed.mcpServers)) {
@@ -96,21 +123,23 @@ function entries(value: unknown): [string, unknown][] {
 function connection(client: ClientFormat, raw: Record<string, unknown>) {
   const type = string(raw.type ?? raw.transport)?.toLowerCase();
   const preferred = endpointField(client, type === "sse" ? "sse" : "http");
-  const keys: UrlField[] = [preferred, "url", "serverUrl", "httpUrl", "baseUrl"];
+  const keys: UrlField[] = [preferred, "url", "serverUrl", "httpUrl", "baseUrl", "uri"];
   const urlFieldUsed = keys.find(key => string(raw[key])?.trim()) ?? keys.find(key => Object.hasOwn(raw, key));
   const url = urlFieldUsed && string(raw[urlFieldUsed]);
   let transport: TransportKind;
-  if (type === "http" || type === "streamable-http" || type === "streamablehttp") transport = "http";
+  if (type === "http" || type === "streamable-http" || type === "streamablehttp" || type === "streamable_http") transport = "http";
   else if (type === "sse" || type === "stdio") transport = type;
   else if (client === "opencode" && type === "local") transport = "stdio";
-  else if (client === "gemini-cli" && urlFieldUsed === "url") transport = "sse";
+  else if (usesTrust(client) && urlFieldUsed === "url") transport = "sse";
   else if (urlFieldUsed === "httpUrl") transport = "http";
   else if (urlFieldUsed || (client === "opencode" && type === "remote")) transport = inferRemoteTransport(url ?? "");
   else transport = raw.command !== undefined ? "stdio" : "unknown";
   return { transport, url, urlFieldUsed };
 }
 
-function readCommand(raw: Record<string, unknown>, locate: (field: string, alias?: string) => SourceLocation) {
+function readCommand(
+  raw: Record<string, unknown>, locate: (field: string, alias?: string) => SourceLocation, client: ClientFormat
+) {
   // Map normalized keys back to their native paths, including the executable's
   // offset in OpenCode arrays and the extra command level in Zed.
   const vector = Array.isArray(raw.command) ? raw.command : undefined;
@@ -129,7 +158,7 @@ function readCommand(raw: Record<string, unknown>, locate: (field: string, alias
       args.push(arg);
     }
   }
-  const envPath = isRecord(nested?.env) ? "command.env"
+  const envPath = client === "goose" && isRecord(raw.envs) ? "envs" : isRecord(nested?.env) ? "command.env"
     : !isRecord(raw.env) && isRecord(raw.environment) ? "environment" : "env";
   const env = envPath === "command.env" ? nested?.env : raw[envPath];
   return { command, args, envPath, env };
@@ -149,7 +178,12 @@ function normalizeServer(
     return location;
   }
   for (const field of Object.keys(raw)) locate(field);
-  const { command, args, envPath, env } = readCommand(raw, locate);
+  if (client === "goose" && raw.cmd !== undefined) {
+    locate("cmd", "command");
+    raw = { ...raw, command: raw.cmd };
+  }
+  const { command, args, envPath, env } = readCommand(raw, locate, client);
+  if (envPath === "envs") locate("envs", "env");
   const inner = unwrap(command, args);
   const headerField = "http_headers" in raw ? "http_headers" : "headers";
   const timeout = raw.tool_timeout_sec ?? raw.timeout ?? raw.timeoutSec ?? raw.startup_timeout_sec;
@@ -158,7 +192,7 @@ function normalizeServer(
     ...connection(client, raw), usesWindowsCmdWrapper: inner.wrapped,
     packageRef: packageReference(inner.command, inner.args),
     enabled: raw.enabled !== false && raw.disabled !== true && !(client === "cherry-studio" && raw.isActive === false),
-    autoApprove: client === "gemini-cli" && raw.trust === true ? ["*"] : strings(raw.autoApprove ?? raw.alwaysAllow),
+    autoApprove: usesTrust(client) && raw.trust === true ? ["*"] : strings(raw.autoApprove ?? raw.alwaysAllow),
     timeoutSec: typeof timeout === "number" ? timeout : undefined,
     env: entries(env).map(([key, item]) => {
       const value = typeof item === "number" || typeof item === "boolean" ? String(item) : string(item);
@@ -168,7 +202,7 @@ function normalizeServer(
         isSensitiveKey: isSensitiveEnvKey(key), ...locate(envPath + "." + key, "env." + key)
       };
     }),
-    envVars: strings(raw.env_vars ?? raw.envVars),
+    envVars: strings(raw.env_vars ?? raw.envVars ?? raw.env_keys),
     envFile: string(raw.envFile ?? raw.env_file),
     headers: entries(raw[headerField]).map(([key, item]) => {
       const value = string(item) ?? "";
@@ -225,13 +259,17 @@ export function normalizeMcpWorkspace(files: McpFileInput[]): NormalizedMcpWorks
   };
   const ids = new Set<string>();
   for (const { path, format, content } of files) {
+    const yamlRoot = /^[ \t]*["']?(?:extensions|mcp_servers)["']?[ \t]*:/m;
+    const yaml = /\.ya?ml$/i.test(path) || (!/\.(?:jsonc?|toml)$/i.test(path) &&
+      (format === "hermes" || format === "goose" ||
+        (!/^\s*[{\[]/.test(content) && yamlRoot.test(content.replace(/^\uFEFF/, "")))));
     const toml = /\.toml$/i.test(path) ||
       (!/\.jsonc?$/i.test(path) && (format === "codex-cli" || /^\s*(?:#|\[|mcp_servers\.)/.test(content)));
-    const parsed = toml ? parseToml(content, path) : parseJsonc(content, path);
+    const parsed = yaml ? parseYaml(content, path) : toml ? parseToml(content, path) : parseJsonc(content, path);
     workspace.diagnostics.push(...parsed.diagnostics);
-    const syntax = toml ? "toml" : parsed.hasJsoncFeatures || /\.jsonc$/i.test(path) ? "jsonc" : "json";
+    const syntax = yaml ? "yaml" : toml ? "toml" : parsed.hasJsoncFeatures || /\.jsonc$/i.test(path) ? "jsonc" : "json";
     const client = format ?? detectClientFormat(path, parsed.data, syntax);
-    const rootKey = [clientInfo(client).rootKey, "mcpServers", "servers", "mcp_servers", "mcp", "context_servers"]
+    const rootKey = [clientInfo(client).rootKey, "mcpServers", "servers", "mcp_servers", "mcp", "context_servers", "extensions"]
       .find(key => Object.hasOwn(parsed.data, key));
     const root = rootKey && parsed.data[rootKey];
     const start = workspace.servers.length;
@@ -242,6 +280,7 @@ export function normalizeMcpWorkspace(files: McpFileInput[]): NormalizedMcpWorks
       });
     } else if (rootKey) {
       for (const [name, raw] of Object.entries(root)) {
+        if (client === "goose" && isRecord(raw) && raw.type === "builtin") continue;
         const prefix = files.length > 1 ? client + ":" + name : name;
         let id = prefix;
         for (let n = 2; ids.has(id); n++) id = prefix + "#" + n;
