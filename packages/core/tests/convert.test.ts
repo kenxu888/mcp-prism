@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { convertMcpConfigs, convertMcpWorkspace, mergeMcpConfigs } from "../src/convert.js";
 import { CLIENT_FORMATS, normalizeMcpWorkspace } from "../src/normalize.js";
+import { parseYaml } from "../src/yaml-parser.js";
 import { parseToml } from "../src/toml-parser.js";
 import { config, headerKey, one, otherValue, placeholder, withQuery } from "./fixtures.js";
 
@@ -23,6 +24,7 @@ describe("conversion", () => {
     for (const target of CLIENT_FORMATS) {
       const output = convertMcpConfigs([input], target.id);
       const workspace = normalizeMcpWorkspace([{ path: target.defaultPath, content: output.output }]);
+      expect(workspace.files[0]).toMatchObject({ format: target.id, syntax: target.syntax, serverCount: 2 });
       expect(workspace.diagnostics).toEqual([]);
       expect(workspace.servers[0]).toMatchObject({
         name: 'tool.x "a"', command: "node", args: local.args, cwd: local.cwd, env: [{ key: "LABEL", value: "x" }]
@@ -137,5 +139,33 @@ describe("conversion", () => {
     expect(result.serverCount).toBe(1);
     expect(result.notes[0]?.severity).toBe("warning");
     expect(JSON.parse(result.output).mcpServers.x.url).toBe(remote.url);
+  });
+});
+
+describe("native client conversion", () => {
+  it("converts Hermes to Windows Goose and back", () => {
+    const content = [
+      "mcp_servers:", "  local:", "    command: npx", "    args: [-y, demo@1.2.3]",
+      "    env: { LABEL: demo }", "    enabled: false", "    timeout: 12",
+      "  web: { url: https://example.org/mcp, headers: { Accept: text/plain } }"
+    ].join("\n");
+    const win = convertMcpConfigs([{ path: "input.yaml", content }], "goose", { platform: "windows" });
+    expect(parseYaml(win.output).data).toEqual({ extensions: {
+      local: { type: "stdio", cmd: "cmd", args: ["/c", "npx", "-y", "demo@1.2.3"],
+        envs: { LABEL: "demo" }, enabled: false, timeout: 12 },
+      web: { type: "streamable_http", uri: remote.url, headers: { Accept: "text/plain" }, enabled: true }
+    } });
+    const back = convertMcpConfigs([{ path: "out.yml", content: win.output }], "hermes", { platform: "posix" });
+    expect(parseYaml(back.output).data).toEqual(parseYaml(content).data);
+  });
+
+  it("translates approval keys, timeout and Qwen endpoint fields", () => {
+    const source = config({ x: { command: "tool", trust: true, timeout: 10 }, web: { httpUrl: remote.url },
+      events: { url: remote.url } }, ".qwen/settings.json");
+    for (const id of ["qoder", "kilo-code"] as const) {
+      const output = JSON.parse(convertMcpConfigs([source], id).output).mcpServers;
+      expect(output.x).toMatchObject({ [id === "qoder" ? "autoApprove" : "alwaysAllow"]: ["*"], timeout: 10 });
+    }
+    expect(JSON.parse(convertMcpConfigs([source], "qwen-code").output)).toEqual(JSON.parse(source.content));
   });
 });

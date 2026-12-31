@@ -41,6 +41,8 @@ describe("normalization", () => {
   });
 
   it.each([
+    ["uvx", ["--from", "server-sqlite==2025.4.7", "run"], "database", false],
+    ["uvx", ["--from=server-sqlite==2025.4.7", "run"], "database", false],
     ["uvx", ["--python", "3.12", "server-sqlite==1.2.3"], "database", false],
     ["npx", ["--yes", "@tools/playwright@latest"], "browser", true],
     ["docker", ["run", "-i", "--rm", "-v", "/a:/b", "tool:latest"], "cloud", true],
@@ -86,5 +88,37 @@ describe("normalization", () => {
       domain: "filesystem", serverIds: ["claude-desktop:x", "claude-desktop:x#2"], serverNames: ["x", "x"]
     }]);
     expect(normalizeMcpWorkspace([config({ x: a }, "a"), config({ x: a }, "b")]).serverConflicts).toEqual([]);
+  });
+});
+
+describe("YAML detection", () => {
+  it.each([["extensions", "goose"], ["mcp_servers", "hermes"]])("detects %s after comments", (root, format) => {
+    const content = "# local\n" + root + ":\n  tool: {command: node}";
+    for (const path of ["config", "config.yml", "config.yaml"]) {
+      const workspace = normalizeMcpWorkspace([{ path, content }]);
+      expect(workspace.files[0]).toMatchObject({ format, syntax: "yaml", serverCount: 1 });
+    }
+  });
+
+  it("keeps unrelated JSON extensions separate from Goose", () => {
+    const content = '{\n"extensions": {},\n"mcpServers": {"tool": {"command": "node"}}}';
+    expect(normalizeMcpWorkspace([{ path: "input", content }]).files[0])
+      .toMatchObject({ format: "claude-desktop", syntax: "json", serverCount: 1 });
+  });
+
+  it("skips builtins and tracks Goose native fields and aliases", () => {
+    const content = [
+      "extensions:", "  developer: { type: builtin }", "  tool:", "    name: Friendly", "    cmd: node",
+      "    envs:", "      LABEL: demo", "    enabled: false", "    timeout: 20",
+      "  web:", "    type: streamable_http", "    uri: https://example.org/sse"
+    ].join("\n");
+    const workspace = normalizeMcpWorkspace([{ path: "config.yml", content }]);
+    expect(workspace.diagnostics).toEqual([]);
+    expect(workspace.servers).toMatchObject([
+      { name: "tool", enabled: false, timeoutSec: 20, command: "node", locations: {
+        command: { line: 5 }, cmd: { line: 5 }, "env.LABEL": { line: 7 }, "envs.LABEL": { line: 7 }
+      } },
+      { name: "web", transport: "http", urlFieldUsed: "uri", url: "https://example.org/sse" }
+    ]);
   });
 });

@@ -2,14 +2,15 @@ import { needsWrapper, unwrap } from "./command.js";
 import { buildTopologyGraph } from "./graph.js";
 import { clientInfo, normalizeMcpWorkspace } from "./normalize.js";
 import { RULE_CATALOG, severityRank, visibleFindings } from "./rules.js";
-import { commandFields, enabledFields, endpointField } from "./schema.js";
+import { commandFields, enabledFields, endpointField, environmentField, usesTrust } from "./schema.js";
 import { hasPrivilegedArgs, hasRootScope, isPlain, rootArgument, sanitizeUrl, variableReference } from "./security.js";
+import { yamlFields } from "./yaml-parser.js";
 import type {
   AnalysisReport, AnalyzeOptions, AuditCategory, AuditFinding, AuditSummary, ClientFormat,
   McpFileInput, NormalizedMcpServer, NormalizedMcpWorkspace, SourceLocation
 } from "./types.js";
 
-export const CORE_VERSION = "0.2.0";
+export const CORE_VERSION = "0.3.0";
 const definitions = new Map(RULE_CATALOG.map(rule => [rule.ruleId, rule]));
 const categories: AuditCategory[] = ["security", "compatibility", "reliability", "conflicts", "hygiene"];
 
@@ -63,10 +64,12 @@ function endpointIssue(value: string): string | undefined {
 
 function rootFix(client: ClientFormat = "claude-desktop"): string {
   const { rootKey, syntax } = clientInfo(client);
+  if (syntax === "yaml") return yamlFields({ [rootKey]: {} });
   return syntax === "toml" ? "[" + rootKey + "]" : JSON.stringify({ [rootKey]: {} });
 }
 
 function disableFix(client: ClientFormat): string {
+  if (clientInfo(client).syntax === "yaml") return yamlFields(enabledFields(client, false));
   return client === "codex-cli" ? "enabled = false" : JSON.stringify(enabledFields(client, false));
 }
 
@@ -99,12 +102,14 @@ function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): Audi
 
   for (const s of workspace.servers) {
     const codex = s.client === "codex-cli";
+    const yaml = clientInfo(s.client).syntax === "yaml";
     const loc = s.locations ?? {};
     const field = (key: string, value: unknown) =>
-      codex ? key + " = " + JSON.stringify(value) : JSON.stringify({ [key]: value });
+      yaml ? yamlFields({ [key]: value }) : codex ? key + " = " + JSON.stringify(value) : JSON.stringify({ [key]: value });
     const customCommand = s.client === "opencode" || s.client === "zed";
     const launch = (command: string, args: string[]) => codex
       ? field("command", command) + "\n" + field("args", args)
+      : yaml ? yamlFields(commandFields(s.client, command, args))
       : JSON.stringify(customCommand ? commandFields(s.client, command, args) : { command, args });
     const argsFix = (args: string[]) => s.command && customCommand
       ? launch(sanitizeUrl(s.command), args) : field("args", args);
@@ -119,7 +124,7 @@ function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): Audi
       if (e.hasValue && (!e.isSensitiveKey || !isPlain(e.value))) continue;
       const env = { [e.key]: variableReference(e.key, s.client) };
       const fix = codex ? field("env_vars", [e.key]) : s.client === "zed" ? field("command", { env })
-        : field(s.client === "opencode" ? "environment" : "env", env);
+        : field(environmentField(s.client), env);
       emit(e.hasValue ? "MP-SEC-001" : "MP-HYG-002", e, fix, s);
     }
     for (const h of s.headers) {
@@ -129,7 +134,7 @@ function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): Audi
       }
     }
     if (s.autoApprove.includes("*")) {
-      if (s.client === "gemini-cli" && loc.trust) at("MP-SEC-003", "trust", field("trust", false));
+      if (usesTrust(s.client) && loc.trust) at("MP-SEC-003", "trust", field("trust", false));
       else {
         const key = loc.alwaysAllow ? "alwaysAllow" : "autoApprove";
         at("MP-SEC-003", key, field(key, []));
@@ -184,7 +189,7 @@ function audit(workspace: NormalizedMcpWorkspace, options: AnalyzeOptions): Audi
       const s = byId.get(entry.id)!;
       const name = s.name + "-" + s.client;
       emit("MP-CONF-001", s, s.client === "codex-cli" ? "[mcp_servers." + JSON.stringify(name) + "]" :
-        JSON.stringify({ [name]: {} }), s);
+        clientInfo(s.client).syntax === "yaml" ? yamlFields({ [name]: {} }) : JSON.stringify({ [name]: {} }), s);
     }
   }
   for (const overlap of workspace.capabilityOverlaps) {

@@ -5,9 +5,12 @@ import type { ClientFormat, McpFileInput, UrlField } from "../src/types.js";
 import { config, headerKey, placeholder } from "./fixtures.js";
 
 const url = "https://example.org/mcp";
-const roots = ["mcpServers", "mcp", "context_servers", "servers", "mcp_servers"];
-const endpoints: UrlField[] = ["url", "serverUrl", "httpUrl", "baseUrl"];
+const roots = ["mcpServers", "mcp", "context_servers", "servers", "mcp_servers", "extensions"];
+const endpoints: UrlField[] = ["url", "serverUrl", "httpUrl", "baseUrl", "uri"];
 const clients: [ClientFormat, string, UrlField][] = [
+  ["workbuddy", "mcpServers", "url"], ["qwen-code", "mcpServers", "httpUrl"], ["qoder", "mcpServers", "url"],
+  ["comate", "mcpServers", "url"], ["kilo-code", "mcpServers", "url"], ["lm-studio", "mcpServers", "url"],
+  ["jetbrains-ai", "mcpServers", "url"],
   ["claude-desktop", "mcpServers", "url"], ["claude-code", "mcpServers", "url"],
   ["codex-cli", "mcp_servers", "url"], ["cursor", "mcpServers", "url"], ["vscode", "servers", "url"],
   ["windsurf", "mcpServers", "serverUrl"], ["cline", "mcpServers", "url"],
@@ -223,4 +226,34 @@ describe("approval and interpolation safety", () => {
     const fix = analyzeMcp([file]).findings[0]!.fixSnippet!;
     expect(JSON.parse(fix).env.SERVICE_TOKEN).toBe("$" + "{env:SERVICE_TOKEN}");
   });
+});
+
+describe("native audit fixes", () => {
+  it.each([["extensions", "cmd", "envs", "uri"], ["mcp_servers", "command", "env", "url"]])(
+    "preserves source lines and field names for %s", (root, command, env, urlKey) => {
+      const content = [
+        root + ":", "  tool:", "    " + command + ": npx", "    args:", "      - demo",
+        "    " + env + ":", "      SERVICE_TOKEN: " + placeholder, "  web:", "    " + urlKey + ": relative"
+      ].join("\n");
+      const report = analyzeMcp([{ path: "config.yaml", content }], { targetPlatform: "windows" });
+      const issue = (id: string) => report.findings.find(f => f.ruleId === id);
+      expect(issue("MP-COMPAT-001")).toMatchObject({ location: { line: 3 },
+        fixSnippet: command + ': cmd\nargs: ["/c", "npx", "demo"]' });
+      expect(issue("MP-REL-001")?.location.line).toBe(5);
+      expect(issue("MP-SEC-001")?.location.line).toBe(7);
+      expect(issue("MP-SEC-001")?.fixSnippet).toContain(env + ":\n  SERVICE_TOKEN:");
+      expect(issue("MP-REL-003")).toMatchObject({ location: { line: 9 }, fixSnippet: urlKey + ': "' + url + '"' });
+      expect(formatAuditJson(report)).not.toContain(placeholder);
+    }
+  );
+
+  it.each([["qwen-code", "trust"], ["qoder", "autoApprove"], ["kilo-code", "alwaysAllow"]] as const)(
+    "removes wildcard approvals for %s", (format, key) => {
+      const file = json("mcpServers", { command: "tool", [key]: key === "trust" ? true : ["*"] }, format);
+      expect(analyzeMcp([file]).findings).toMatchObject([{
+        ruleId: "MP-SEC-003", location: { line: line(file, key) },
+        fixSnippet: JSON.stringify({ [key]: key === "trust" ? false : [] })
+      }]);
+    }
+  );
 });

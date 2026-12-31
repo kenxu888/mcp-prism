@@ -1,3 +1,4 @@
+import { clientInfo } from "./normalize.js";
 import { formatTopologyMermaid } from "./graph.js";
 import { visibleFindings } from "./rules.js";
 import { masked, sanitizeUrl } from "./security.js";
@@ -67,7 +68,7 @@ function renderer(locale: Locale, markdown: boolean, color = false) {
       if (f.fixSnippet) {
         if (markdown) {
           const fence = "`".repeat(Math.max(3, ...(f.fixSnippet.match(/`+/g) ?? []).map(run => run.length + 1)));
-          lines.push("", fence + (f.client === "codex-cli" ? "toml" : "json"), f.fixSnippet, fence);
+          lines.push("", fence + (f.client ? clientInfo(f.client).syntax : "json"), f.fixSnippet, fence);
         } else lines.push("  " + f.fixSnippet.replaceAll("\n", "\n  "));
       }
       lines.push("");

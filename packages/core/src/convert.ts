@@ -1,9 +1,10 @@
 import { needsWrapper, unwrap } from "./command.js";
 import { clientInfo, normalizeMcpWorkspace } from "./normalize.js";
-import { commandFields, enabledFields, endpointField, inferRemoteTransport } from "./schema.js";
+import { commandFields, enabledFields, endpointField, environmentField, inferRemoteTransport, usesTrust } from "./schema.js";
 import {
   adaptBracedReferences, authEnvField, authHeader, authScheme, isPlain, sanitizeUrl, singleVariable, variableReference
 } from "./security.js";
+import { serializeYaml } from "./yaml-parser.js";
 import type {
   ClientFormat, ConversionNote, ConversionResult, ConvertOptions, McpFileInput,
   NormalizedMcpServer, NormalizedMcpWorkspace
@@ -71,7 +72,7 @@ function launchFields(
   const fields: Fields = command !== undefined
     ? commandFields(target, interpolate(command), args.map(interpolate), env)
     : {};
-  if (command === undefined) setPairs(fields, target === "opencode" ? "environment" : "env", env);
+  if (command === undefined) setPairs(fields, environmentField(target), env);
   if (s.cwd !== undefined) fields.cwd = interpolate(s.cwd);
   return fields;
 }
@@ -150,14 +151,18 @@ export function convertMcpWorkspace(
       fields.source = "custom";
     } else if (target === "cherry-studio") {
       fields.type = s.transport === "http" ? "streamableHttp" : remote ? "sse" : "stdio";
-    } else if (vscode || target === "claude-code" || (remote && (target === "cursor" || target === "cline"))) {
+    } else if (target === "goose") {
+      fields.type = s.transport === "http" ? "streamable_http" : s.transport;
+    } else if (vscode || target === "claude-code" || target === "kilo-code" ||
+        ((target === "workbuddy" || target === "comate") && (remote || s.locations?.type)) ||
+        (remote && (target === "cursor" || target === "cline"))) {
       if (s.transport !== "unknown") fields.type = s.transport;
     }
     if (s.url !== undefined) {
       const url = options.redactSecrets ? sanitizeUrl(s.url) : s.url;
       if (url !== s.url) note("Replace masked URL fields before use.", "使用前请替换网址中已遮盖的字段。");
       fields[endpointField(target, s.transport)] = interpolate(url);
-      const inferred = target === "opencode" || (!fields.type && target !== "gemini-cli");
+      const inferred = target === "opencode" || (!fields.type && !usesTrust(target));
       if (remote && inferred && inferRemoteTransport(url) !== s.transport && !(codex && s.transport === "sse")) {
         note("The target infers transport from the URL. Verify the endpoint's HTTP or SSE support.",
           "目标格式根据网址推断传输方式，请核实端点支持的 HTTP 或 SSE 协议。");
@@ -170,21 +175,22 @@ export function convertMcpWorkspace(
       note("Codex expects streamable HTTP. Verify the endpoint.", "Codex 需要流式 HTTP，请检查端点。");
     }
     Object.assign(fields, enabledFields(target, s.enabled));
-    if (!s.enabled && (vscode || target === "claude-desktop" || target === "claude-code" || target === "gemini-cli")) {
+    if (!s.enabled && (vscode || target === "claude-desktop" || target === "claude-code" || usesTrust(target))) {
       note("Verify the disabled state in the target client.", "请在目标客户端核实禁用状态。");
     }
     if (s.autoApprove.length) {
-      if (target === "cline" || target === "roo-code") fields.alwaysAllow = s.autoApprove;
-      else if (target === "windsurf" || target === "kiro") fields.autoApprove = s.autoApprove;
-      else if (target === "gemini-cli") {
+      if (target === "cline" || target === "roo-code" || target === "kilo-code") fields.alwaysAllow = s.autoApprove;
+      else if (target === "windsurf" || target === "kiro" || target === "qoder") fields.autoApprove = s.autoApprove;
+      else if (usesTrust(target)) {
         if (s.autoApprove.includes("*")) fields.trust = true;
-        else note("Gemini trust cannot express a partial allowlist. Review tool approvals separately.",
-          "Gemini 的 trust 无法表达部分放行列表，请单独检查工具审批。");
+        else note("The trust setting cannot express a partial allowlist. Review tool approvals separately.",
+          "trust 无法表达部分放行列表，请单独检查工具审批。");
       } else note("Configure tool approvals separately in this client.", "请在该客户端单独配置工具审批。");
-    } else if (target === "gemini-cli" && s.client === target && s.locations?.trust) fields.trust = false;
+    } else if (usesTrust(target) && s.client === target && s.locations?.trust) fields.trust = false;
     if (s.timeoutSec !== undefined && Number.isFinite(s.timeoutSec)) {
       if (codex) fields.tool_timeout_sec = s.timeoutSec;
-      else if (["cline", "windsurf", "gemini-cli", "opencode", "roo-code", "cherry-studio"].includes(target)) {
+      else if (["cline", "windsurf", "gemini-cli", "opencode", "roo-code", "cherry-studio",
+        "qwen-code", "qoder", "kilo-code", "hermes", "goose"].includes(target)) {
         fields.timeout = s.timeoutSec;
       } else note("This client may need a separate timeout setting.", "该客户端可能需要单独配置超时。", "info");
     }
@@ -243,7 +249,8 @@ export function convertMcpWorkspace(
 
   const json: Fields = { [rootKey]: Object.fromEntries(converted) };
   if (inputs.size) json.inputs = [...inputs.values()];
-  const output = codex ? serializeToml(converted) : JSON.stringify(json, null, 2) + "\n";
+  const output = codex ? serializeToml(converted)
+    : syntax === "yaml" ? serializeYaml(rootKey, converted) : JSON.stringify(json, null, 2) + "\n";
   return { target, syntax, output, serverCount: converted.size, notes };
 }
 
