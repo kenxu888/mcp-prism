@@ -1,13 +1,14 @@
+import { templateFile, templatePreview } from "./templates.js";
 import {
-  formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, formatTopologyMermaid,
+  MCP_TEMPLATES, formatAuditJson, formatAuditMarkdown, formatDiffMarkdown, formatTopologyMermaid,
   type AuditCategory, type ClientFormat, type McpFileInput, type Severity, type TargetPlatform
 } from "@mcp-prism/core";
 import { renderFindings } from "./audit.js";
 import { renderDiffResults } from "./diff.js";
-import { highlight, isToml, lineNumbers, t } from "./html.js";
+import { highlight, editorSyntax, lineNumbers, t } from "./html.js";
 import { renderApp, renderAnalysis, studioFiles, studioStatus } from "./index.js";
 import {
-  analyze, compare, convert, createState, isConfig, loadPreset, newConfig, presetFiles, targetName,
+  analyze, client, compare, convert, createState, isConfig, loadPreset, newConfig, presetFiles, targetName,
   type Preset, type Side, type View
 } from "./state.js";
 import { renderGraph } from "./topology.js";
@@ -44,7 +45,7 @@ export function mount(root: HTMLElement, initial?: unknown) {
     return (sheet.cssRules[index] as CSSStyleRule).style;
   }
   const surface = rule("#app");
-  const editors = new Map(["input", "output", "base", "head"].map(id =>
+  const editors = new Map(["input", "output", "template-output", "base", "head"].map(id =>
     [id, rule(`[data-editor="${id}"]`)] as const));
   if (sheet) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 
@@ -61,9 +62,9 @@ export function mount(root: HTMLElement, initial?: unknown) {
       area.scrollWidth <= area.clientWidth + area.scrollLeft + 2;
   }
 
-  function updateEditor(area: HTMLTextAreaElement, toml: boolean) {
+  function updateEditor(area: HTMLTextAreaElement, syntax: ReturnType<typeof editorSyntax>) {
     const box = area.closest(".editor")!;
-    box.querySelector(".paint")!.innerHTML = highlight(area.value, toml) + "\n";
+    box.querySelector(".paint")!.innerHTML = highlight(area.value, syntax) + "\n";
     box.querySelector(".gutter")!.textContent = lineNumbers(area.value);
     syncEditor(area);
   }
@@ -157,10 +158,10 @@ export function mount(root: HTMLElement, initial?: unknown) {
 
   function changePath(create: boolean) {
     const current = state.files[state.active]!;
-    const path = window.prompt(local("配置文件路径", "Configuration path"), create ? ".mcp.json" : current.path)?.trim();
+    const path = window.prompt(local("配置文件路径", "Configuration path") + " (JSON / JSONC / TOML / YAML)", create ? ".mcp.json" : current.path)?.trim();
     if (!path) return;
     if (!isConfig(path) || state.files.some((f, i) => f.path === path && (create || i !== state.active))) {
-      toast(local("请使用未重复的 JSON、JSONC 或 TOML 文件名", "Use a unique JSON, JSONC or TOML path"));
+      toast(local("请使用未重复的 JSON / JSONC / TOML / YAML 文件名", "Use a unique JSON / JSONC / TOML / YAML path"));
       return;
     }
     if (create) {
@@ -171,9 +172,15 @@ export function mount(root: HTMLElement, initial?: unknown) {
     render(false);
   }
 
+  function appendFile(file: McpFileInput) {
+    const original = file.path;
+    for (let n = 2; state.files.some(f => f.path === file.path); n++) file.path = n + "/" + original;
+    state.files.push(file);
+  }
+
   async function importFiles(list: FileList, side?: Side) {
     const valid = Array.from(list).filter(file => isConfig(file.name));
-    if (!valid.length) return toast(local("请选择 JSON、JSONC 或 TOML", "Choose JSON, JSONC or TOML"));
+    if (!valid.length) return toast(local("请选择 JSON / JSONC / TOML / YAML", "Choose JSON / JSONC / TOML / YAML"));
     try {
       const files = await Promise.all(valid.map(async file => ({ path: file.name, content: await file.text() })));
       if (side) {
@@ -182,11 +189,7 @@ export function mount(root: HTMLElement, initial?: unknown) {
       } else {
         if (state.preset) state.files = [];
         state.active = state.files.length;
-        for (const file of files) {
-          const original = file.path;
-          for (let n = 2; state.files.some(f => f.path === file.path); n++) file.path = n + "/" + original;
-          state.files.push(file);
-        }
+        files.forEach(appendFile);
         custom();
       }
       render(false);
@@ -215,6 +218,31 @@ export function mount(root: HTMLElement, initial?: unknown) {
         state.active = Math.min(state.active, state.files.length - 1);
         custom();
         return render(false);
+      case "group": state.group = value as typeof state.group; break;
+      case "template":
+        state.templates = state.templates.includes(value)
+          ? state.templates.filter(id => id !== value) : [...state.templates, value];
+        break;
+      case "template-starter": state.templates = ["filesystem", "context7", "playwright"]; break;
+      case "template-all": state.templates = MCP_TEMPLATES.map(item => item.id); break;
+      case "template-clear": state.templates = []; break;
+      case "template-copy": return copy(templateFile(state).content);
+      case "template-download": return download(targetName(state.target), templateFile(state).content,
+        "application/" + client(state.target).syntax);
+      case "template-apply": {
+        const file = templateFile(state);
+        // A preset is a preview. Add to the user's saved workspace when one exists.
+        if (state.preset) state.files = workspace?.files ?? [];
+        workspace = undefined;
+        const existing = state.files.findIndex(f => f.path === file.path && f.content === file.content && (!f.format || f.format === file.format));
+        if (existing < 0) appendFile(file);
+        state.active = existing < 0 ? state.files.length - 1 : existing;
+        custom();
+        Object.assign(state, { view: "audit", severity: "", category: "", search: "" });
+        render(false);
+        query(".studio")?.scrollIntoView({ block: "start" });
+        return;
+      }
       case "platform": state.platform = value as TargetPlatform; break;
       case "target": state.target = value as ClientFormat; break;
       case "jump": {
@@ -231,7 +259,7 @@ export function mount(root: HTMLElement, initial?: unknown) {
       case "audit-download": return download("mcp-prism-audit.json", formatAuditJson(analyze(state)), "application/json");
       case "output-copy": return copy(convert(state).output);
       case "output-download": return download(targetName(state.target), convert(state).output,
-        state.target === "codex-cli" ? "application/toml" : "application/json");
+        "application/" + client(state.target).syntax);
       case "node": {
         state.selected = state.selected === value ? undefined : value;
         render();
@@ -273,14 +301,18 @@ export function mount(root: HTMLElement, initial?: unknown) {
   root.addEventListener("input", event => {
     const el = event.target as HTMLTextAreaElement;
     const key = el.dataset.field;
-    if (key === "search") {
+    if (key === "allowedDir" || key === "dbPath") {
+      state[key] = el.value;
+      replace("#template-preview", templatePreview(state));
+      syncAll();
+    } else if (key === "search") {
       state.search = el.value;
       replace("#findings", renderFindings(state, report));
     } else if (key === "input" || key === "base" || key === "head") {
       const file: McpFileInput = key === "input" ? state.files[state.active]! : state[key];
       file.content = el.value;
       if (key === "input") custom(state.preloaded);
-      updateEditor(el, isToml(file));
+      updateEditor(el, editorSyntax(file));
       window.clearTimeout(timer);
       timer = window.setTimeout(refresh, 180);
     }

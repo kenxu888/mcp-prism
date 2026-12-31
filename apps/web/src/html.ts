@@ -9,6 +9,7 @@ export function esc(text: string): string {
 export const t = (locale: Locale, zh: string, en: string) => locale === "zh" ? zh : en;
 
 const paths = {
+  templates: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM17.5 14v7M14 17.5h7",
   audit: "M2 12h5l3-8 4 16 3-8h5",
   convert: "M3 7h17l-4-4m5 14H4l4 4M20 7l-4 4M4 17l4-4",
   topology: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4",
@@ -69,6 +70,15 @@ export function emblem(): string {
 }
 
 const clientGlyphs: Record<ClientFormat, string> = {
+  workbuddy: "M3 8h18v12H3zM8 8V4h8v4M3 12q9 5 18 0M12 13v3",
+  "qwen-code": "M12 2l4 6h6l-4 6 2 6-8-3-8 3 2-6-4-6h6zM9 10h6l-3 5z",
+  qoder: "M20 11a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM12 13l9 8M7 11l4-4 4 4",
+  comate: "M20 7a9 9 0 1 0 0 10M16 10l-4 5-4-5",
+  hermes: "M3 4l9 5 9-5-3 9-6 7-6-7zM5 9l7 4 7-4M12 9v11",
+  goose: "M2 13q11 5 11-3V6a4 4 0 0 1 8 0l2 2h-5v5q0 8-8 8-6 0-8-8ZM17 6h.2",
+  "kilo-code": "M4 3v18M19 3l-9 9 9 9M9 4v4m0 8v4",
+  "lm-studio": "M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4",
+  "jetbrains-ai": "M3 3h18v18H3zM6 17h7M11 7v4a2 2 0 0 1-4 0M16 7v5m-2-3h4",
   "claude-desktop": paths.sun,
   "claude-code": paths.terminal,
   "codex-cli": paths.code,
@@ -97,7 +107,7 @@ export function button(action: string, name: Icon, label: string, type = "tool",
 export function select(field: string, label: string, selected: string, options: [string, string][], prefix?: Icon): string {
   return `<label class="select ${prefix ? "prefixed" : ""}">${prefix ? icon(prefix) : ""}
     <select data-field="${field}" aria-label="${esc(label)}">${options.map(([value, text]) =>
-      `<option value="${esc(value)}"${selected === value ? " selected" : ""}>${esc(text)}</option>`).join("")}</select>${icon("down")}</label>`;
+      `<option value="${esc(value)}"${selected === value ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
 }
 
 export function platformControl({ locale: l, platform }: State, verbose = false): string {
@@ -108,7 +118,29 @@ export function platformControl({ locale: l, platform }: State, verbose = false)
 }
 
 // Tokenize the original input once. Only escaped slices ever enter the overlay.
-export function highlight(source: string, toml: boolean): string {
+type Syntax = "json" | "toml" | "yaml";
+
+function highlightYaml(source: string) {
+  const tokens = /"(?:\\[^\n]|[^"\\\n])*"|'(?:''|[^'\n])*'|#[^\n]*|-(?=\s|$)|[^\s:,\[\]]+(?=:(?:\s|$))|[^\s,\[\]]+/gm;
+  let html = "", offset = 0;
+  for (const match of source.matchAll(tokens)) {
+    const word = match[0], start = match.index!;
+    html += esc(source.slice(offset, start));
+    offset = start + word.length;
+    if (word === ":") { html += word; continue; }
+    const kind = word.startsWith("#") ? "comment" : word === "-" ? "marker" :
+      source[offset] === ":" ? "key" : /^(?:true|false|null|[-+]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)$/i.test(word) ? "literal" : "string";
+    const escaped = esc(word);
+    const text = kind === "string" ? escaped.replace(/\$\{[\w.-]+\}|\{env:[\w.-]+\}/g,
+      '<span class="tok-variable">$&</span>') : escaped;
+    html += `<span class="tok-${kind}">${text}</span>`;
+  }
+  return html + esc(source.slice(offset));
+}
+
+export function highlight(source: string, syntax: Syntax | boolean): string {
+  if (syntax === "yaml") return highlightYaml(source);
+  const toml = syntax === true || syntax === "toml";
   const tokens = /"(?:\\[^\n]|[^"\\\n])*"|'[^'\n]*'|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|#[^\n]*|^[ \t]*\[[\w.-]+\]|[\w.-]+/gm;
   let html = "", offset = 0;
   for (const match of source.matchAll(tokens)) {
@@ -132,14 +164,21 @@ export function isToml(file: McpFileInput): boolean {
     (file.format === "codex-cli" || /^\s*(?:#|\[|mcp_servers\.)/.test(file.content)));
 }
 
-export function editor(file: McpFileInput, id: "input" | "base" | "head" | "output", locale: Locale): string {
+export function editorSyntax(file: McpFileInput): Syntax {
+  if (/\.ya?ml$/i.test(file.path) || (!/\.(?:jsonc?|toml)$/i.test(file.path) &&
+    (file.format === "goose" || file.format === "hermes" || /^\s*(?:extensions|mcp_servers):/m.test(file.content)))) return "yaml";
+  return isToml(file) ? "toml" : "json";
+}
+
+export function editor(file: McpFileInput, id: "input" | "base" | "head" | "output" | "template-output", locale: Locale): string {
   const source = file.content.replace(/\r\n?/g, "\n");
   const label = id === "input" ? t(locale, "配置编辑器", "Configuration editor") :
+    id === "template-output" ? t(locale, "模板配置", "Template output") :
     id === "output" ? t(locale, "转换结果", "Conversion output") : id === "base" ? "Base" : "Head";
   return `<div class="editor" data-editor="${id}">
     <pre class="gutter" aria-hidden="true">${lineNumbers(source)}</pre>
-    <pre class="paint" aria-hidden="true">\n${highlight(source, isToml(file))}\n</pre>
-    <textarea wrap="off" data-field="${id}" aria-label="${label}" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"${id === "output" ? " readonly" : ""}>\n${esc(source)}</textarea>
+    <pre class="paint" aria-hidden="true">\n${highlight(source, editorSyntax(file))}\n</pre>
+    <textarea wrap="off" data-field="${id}" aria-label="${label}" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"${id.endsWith("output") ? " readonly" : ""}>\n${esc(source)}</textarea>
     <span class="scroll-hint" hidden>${icon("scroll")}${t(locale, "横向滚动", "Scroll sideways")}</span>
   </div>`;
 }

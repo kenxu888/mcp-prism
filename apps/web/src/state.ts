@@ -3,25 +3,27 @@ import type {
   AuditCategory, ClientFormat, Locale, McpFileInput, Severity, TargetPlatform
 } from "@mcp-prism/core";
 
-export type View = "audit" | "convert" | "topology" | "diff";
+export type View = "audit" | "convert" | "templates" | "topology" | "diff";
 export type Side = "base" | "head";
-export type Preset = "conflict" | "windows" | "hardening" | "zed_cherry";
+export type Preset = "conflict" | "windows" | "hardening" | "zed_cherry" | "quad_syntax";
 export type Localized = Record<Locale, string>;
 export const presets: Record<Preset, Localized> = {
   conflict: { zh: "多端混用排错", en: "Multi-Client Conflict" },
   windows: { zh: "Windows 排错与加固", en: "Windows Fix" },
   hardening: { zh: "安全加固对比", en: "Hardening Diff" },
+  quad_syntax: { zh: "24 端四语法混用 (JSON/TOML/YAML)", en: "4-Syntax Mix (JSON/TOML/YAML)" },
   zed_cherry: { zh: "Zed + Antigravity + Cherry", en: "Zed · Antigravity · Cherry" }
 };
 export const views: Record<View, Localized> = {
   audit: { zh: "体检诊断", en: "Audit" },
   convert: { zh: "多端互转", en: "Convert" },
+  templates: { zh: "模板快建", en: "Templates" },
   topology: { zh: "权限拓扑", en: "Topology" },
   diff: { zh: "配置对比", en: "Diff" }
 };
 export const client = (id: ClientFormat) => CLIENT_FORMATS.find(c => c.id === id)!;
 export const basename = (path: string) => path.split(/[\\/]/).at(-1)!;
-export const isConfig = (path: string) => /\.(?:jsonc?|toml)$/i.test(path);
+export const isConfig = (path: string) => /\.(?:jsonc?|toml|ya?ml)$/i.test(path);
 export const targetName = (target: ClientFormat) => basename(client(target).defaultPath);
 
 function json(path: string, servers: Record<string, unknown>): McpFileInput {
@@ -30,6 +32,7 @@ function json(path: string, servers: Record<string, unknown>): McpFileInput {
 }
 
 export function newConfig(path = ".mcp.json"): McpFileInput {
+  if (/\.ya?ml$/i.test(path)) return { path, content: /goose/i.test(path) ? "extensions:\n" : "mcp_servers:\n" };
   return /\.toml$/i.test(path) ? { path, content: "[mcp_servers]\n" } : json(path, {});
 }
 
@@ -56,6 +59,40 @@ args = ["./terminal.js"]` },
       json("~/.gemini/settings.json", {
         research: { httpUrl: "https://example.org/research/mcp", trust: true }
       })
+    ];
+    case "quad_syntax": return [
+      json(".mcp.json", { filesystem: { command: "node", args: ["./files.js", "./workspace"] } }),
+      { path: "~/.codex/config.toml", content: `[mcp_servers.sqlite]
+command = "uvx"
+args = ["mcp-server-sqlite==2025.4.7", "--db-path", "./data/app.db"]` },
+      { path: "~/.config/goose/config.yaml", content: `extensions:
+  developer:
+    type: builtin
+    enabled: true
+  github:
+    type: stdio
+    cmd: node
+    args:
+      - "./github.js"
+    envs:
+      GITHUB_TOKEN: "\${GITHUB_TOKEN}"
+  docs:
+    type: streamable_http
+    uri: "https://example.org/docs/mcp"` },
+      { path: "~/.hermes/config.yaml", content: `mcp_servers:
+  # Local browser
+  playwright:
+    command: npx
+    args:
+      - "-y"
+      - "@playwright/mcp@0.0.41"
+      - "--headless"` },
+      json(".codebuddy/mcp.json", { memory: { type: "stdio", command: "node", args: ["./memory.js"] } }),
+      json("~/.qwen/settings.json", { research: { httpUrl: "https://example.org/research/mcp", trust: true } }),
+      { path: "opencode.jsonc", content: `{
+  // Local search
+  "mcp": { "search": { "type": "local", "command": ["node", "./search.js"] } }
+}` }
     ];
     case "windows": return [
       json(".vscode/mcp.json", {
@@ -117,6 +154,10 @@ export interface State {
   category: AuditCategory | "";
   search: string;
   target: ClientFormat;
+  group: "all" | "cn" | "alt" | "global";
+  templates: string[];
+  allowedDir: string;
+  dbPath: string;
   redact: boolean;
   includeDisabled: boolean;
   selected?: string;
@@ -133,6 +174,7 @@ export function createState(initial?: unknown): State {
   return {
     locale: "zh", theme: "light", view: "audit", files, preloaded: loaded, preset: loaded ? undefined : "conflict", active: 0,
     platform: "auto", severity: "", category: "", search: "", target: "codex-cli",
+    group: "all", templates: ["filesystem", "context7", "github"], allowedDir: "./workspace", dbPath: "./data/app.db",
     redact: true, includeDisabled: true, zoom: 100, base: { ...base! }, head: { ...(head ?? base!) }
   };
 }

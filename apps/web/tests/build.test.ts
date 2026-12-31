@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VitestSnapshotEnvironment } from "vitest/snapshot";
-import { CLIENT_FORMATS } from "@mcp-prism/core";
+import { CLIENT_FORMATS, analyzeMcp } from "@mcp-prism/core";
 import { createState, loadPreset, presets, renderApp, views, type Preset, type View } from "../src/index.js";
 import { browser } from "./browser.js";
 import { validateMarkup } from "./markup.js";
@@ -58,11 +58,11 @@ describe("static build", () => {
     }
   });
 
-  it("keeps optical effects, responsive overrides and single native-select replacement", () => {
+  it("keeps optical effects, responsive overrides and native select arrows", () => {
     for (const rule of [
       ':root[data-theme="dark"]', "--pane:", "--lens:", "--mx", "--my", "-webkit-backdrop-filter: blur(28px) saturate(195%)",
       "backdrop-filter: blur(28px) saturate(195%)", "inset 0 1.5px 0 rgba(255,255,255,0.92)",
-      "-webkit-appearance: none;", "appearance: none;", "select::picker-icon { display: none; }",
+      ".template-grid", ".tok-variable",
       "top: 50%; transform: translateY(-50%)", ":last-child:nth-child(odd)", "grid-column: 1 / -1",
       "prefers-reduced-motion: reduce", ".scroll-hint", "max-width: 640px"
     ]) expect(css.includes(rule), rule).toBe(true);
@@ -76,11 +76,11 @@ describe("static build", () => {
     expect(css).toMatch(/\.change del,\s*\.change ins\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 
-  it("keeps five desktop columns and three narrow columns scoped to conversion", () => {
-    expect(css).toMatch(/\.conversion \.targets\s*\{[^}]*display: grid;[^}]*repeat\(5, minmax\(0, 1fr\)\)/);
-    expect(css).toMatch(/@media \(max-width: 1180px\)\s*\{\s*\.conversion \.targets\s*\{[^}]*repeat\(3, minmax\(0, 1fr\)\)/);
+  it("keeps four desktop columns and two tablet columns scoped to conversion", () => {
+    expect(css).toMatch(/\.conversion \.targets\s*\{[^}]*display: grid;[^}]*repeat\(4, minmax\(0, 1fr\)\)/);
+    expect(css).toMatch(/@media \(max-width: 1024px\)\s*\{\s*\.conversion \.targets\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/);
     expect(css).toMatch(/@media \(max-width: 640px\)\s*\{\s*\.conversion \.targets\s*\{[^}]*gap: 7px/);
-    expect(css).toMatch(/@container \(max-width: 445px\)\s*\{\s*\.target\s*\{[^}]*flex-direction: column/);
+    expect(css).toMatch(/@media \(max-width: 480px\)[^}]*\.targets[^}]*grid-template-columns: minmax\(0, 1fr\)/);
     expect(css).toMatch(/@container \(max-width: 440px\)\s*\{\s*\.tabs:has\([^}]*repeat\(2,/);
   });
 
@@ -127,17 +127,84 @@ describe("browser controller in the production bundle", () => {
     expect(b.document.documentElement.lang).toBe(locale === "zh" ? "zh-CN" : "en");
     expect(html).toContain(`data-view="${view}"`);
     expect(html).toContain(views[view][locale]);
-    if (view !== "diff") expect(html).toContain(`value="${preset}" selected`);
+    if (view !== "diff" && view !== "templates") expect(html).toContain(`value="${preset}" selected`);
     if (view === "convert") {
       const title = locale === "zh" ? "多端互转与合并" : "Convert &amp; Merge";
-      expect(html).toContain(`${title}<span class="count">15</span></h2>`);
+      expect(html).toContain(`${title}<span class="count">24</span></h2>`);
     }
     expect(html).not.toMatch(/\sstyle\s*=|\b(?:undefined|NaN)\b/i);
+    expect(html).not.toMatch(/<\/select>\s*<svg/);
+    expect(Array.from(html.matchAll(/(?:href|src)="([^"]+)"/g), m => m[1])).toEqual([
+      "https://github.com/kenxu888/mcp-prism", "https://linux.do/"
+    ]);
     expect(validateMarkup(html)).toBeGreaterThan(0);
     if (view === "topology") {
       b.click("svg");
       expect(validateMarkup(await b.download())).toBe(1);
     }
+  });
+
+  it.each(CLIENT_FORMATS)("audits the default template preview for $label", async c => {
+    const b = await browser();
+    b.click("view", "templates");
+    b.click("target", c.id);
+    b.click("template-copy");
+    const report = analyzeMcp([{ path: c.defaultPath, format: c.id, content: b.copied() }]);
+    expect(report.workspace.diagnostics).toEqual([]);
+    expect(report.workspace.servers.map(s => s.name).sort()).toEqual(["context7", "filesystem", "github"]);
+    const { score, grade, errorCount } = report.summary;
+    expect(b.root.innerHTML).toContain(`${score} 分 · ${grade} · ${errorCount} 错误`);
+    expect(validateMarkup(b.root.innerHTML)).toBeGreaterThan(0);
+  });
+
+  it("filters both pickers without losing the selected client", async () => {
+    const b = await browser();
+    for (const view of ["convert", "templates"]) {
+      b.click("view", view);
+      b.click("target", "hermes");
+      for (const [group, count] of [["cn", 7], ["alt", 5], ["global", 12], ["all", 24]] as const) {
+        b.click("group", group);
+        expect(b.root.innerHTML.match(/data-action="target"/g)).toHaveLength(count);
+        expect(b.root.innerHTML.includes('data-value="hermes" aria-pressed="true"')).toBe(group !== "global");
+      }
+    }
+  });
+
+  it("builds, audits, exports and imports a template selection without overwriting local files", async () => {
+    const b = await browser({ files: [{ path: "~/.config/goose/config.yaml", content: "extensions:\n" }] });
+    b.change("preset", "quad_syntax");
+    b.click("view", "templates");
+    expect(b.root.innerHTML.match(/data-action="template"/g)).toHaveLength(8);
+    expect(b.root.innerHTML).toContain('data-editor="template-output"');
+    expect(b.root.innerHTML).toContain("ENV: GITHUB_PERSONAL_ACCESS_TOKEN");
+    expect(b.root.innerHTML).not.toContain('data-field="dbPath"');
+    b.click("template-clear");
+    expect(b.root.innerHTML).not.toContain("template-apply");
+    b.click("template-all");
+    expect(b.root.innerHTML).toContain("8 / 8");
+    b.click("template-starter");
+    b.click("template", "sqlite");
+    for (const [field, value] of [["allowedDir", "./docs"], ["dbPath", "./catalog.db"]]) {
+      b.events.input!({ target: { dataset: { field }, value } });
+      expect(b.panels["#template-preview"].innerHTML).toContain(value);
+    }
+    b.click("platform", "windows");
+    for (const id of ["claude-code", "codex-cli", "hermes", "goose"]) {
+      b.click("target", id);
+      const c = CLIENT_FORMATS.find(item => item.id === id)!;
+      expect(b.root.innerHTML).toContain(c.syntax.toUpperCase());
+      expect(b.root.innerHTML).toContain("template-score");
+      b.click("template-copy");
+      expect(b.copied()).toContain(c.rootKey);
+      for (const part of ["./docs", "./catalog.db", "playwright", "context7", "/c"]) expect(b.copied()).toContain(part);
+      b.click("template-download");
+      expect(await b.download()).toBe(b.copied());
+    }
+    b.click("template-apply");
+    expect(b.root.innerHTML).toContain('data-view="audit"');
+    expect(b.input.value).toBe(b.copied());
+    b.click("file", "0");
+    expect(b.input.value).toBe("extensions:\n");
   });
 
   it("boots the default audit, changes locale and theme, and keeps the privacy links", async () => {

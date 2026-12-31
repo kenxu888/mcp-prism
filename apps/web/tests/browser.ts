@@ -19,7 +19,7 @@ export function browserDom() {
   const base = textarea("base"), head = textarea("head");
   const canvas = { scrollLeft: 0, scrollTop: 0, setPointerCapture: vi.fn() };
   const inspector = { scrollIntoView: vi.fn() };
-  const panels = { "#files": { innerHTML: "" }, "#analysis": { innerHTML: "" }, "#studio-status": { innerHTML: "" },
+  const panels = { "#template-preview": { innerHTML: "" }, "#files": { innerHTML: "" }, "#analysis": { innerHTML: "" }, "#studio-status": { innerHTML: "" },
     "#findings": { innerHTML: "" }, "#comparison": { innerHTML: "" } };
   const picker = { click: vi.fn() };
   const style = { setProperty: vi.fn() };

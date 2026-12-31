@@ -1,3 +1,4 @@
+import { renderTemplates } from "./templates.js";
 import type { AnalysisReport, Locale } from "@mcp-prism/core";
 import { renderAudit } from "./audit.js";
 import { renderConvert } from "./convert.js";
@@ -6,9 +7,9 @@ import { button, clientIcon, editor, emblem, esc, icon, select, t } from "./html
 import { analyze, client, presets, views, type State, type View } from "./state.js";
 import { renderTopology } from "./topology.js";
 
-export const WEB_VERSION = "0.2.0";
+export const WEB_VERSION = "0.3.0";
 export * from "./state.js";
-export { renderAudit, renderConvert, renderTopology, renderDiff };
+export { renderAudit, renderConvert, renderTemplates, renderTopology, renderDiff };
 export { renderGraph } from "./topology.js";
 export { renderDiffResults } from "./diff.js";
 
@@ -68,7 +69,7 @@ function studio(state: State, report: AnalysisReport) {
     <div id="files">${studioFiles(state, report)}</div>
     ${editor(files[active]!, "input", l)}
     <div class="row" id="studio-status">${studioStatus(state, report)}</div>
-    <button class="drop" data-action="import">${icon("upload")}${t(l, "拖入或选择", "Drop or choose")} JSON / JSONC / TOML ${t(l, "文件", "files")}</button>
+    <button class="drop" data-action="import">${icon("upload")}${t(l, "拖入或选择", "Drop or choose")} JSON / JSONC / TOML / YAML ${t(l, "文件", "files")}</button>
   </aside>`;
 }
 
@@ -76,6 +77,7 @@ export function renderAnalysis(state: State, report: AnalysisReport) {
   switch (state.view) {
     case "audit": return renderAudit(state, report);
     case "convert": return renderConvert(state, report);
+    case "templates": return renderTemplates(state);
     case "topology": return renderTopology(state, report);
     case "diff": return renderDiff(state);
   }
@@ -90,11 +92,11 @@ function footer(l: Locale) {
 }
 
 export function renderApp(state: State, report = analyze(state)) {
-  const diff = state.view === "diff";
+  const standalone = state.view === "diff" || state.view === "templates";
   return `${masthead(state)}
-    <main class="${diff ? "comparison" : "workspace"}" data-view="${state.view}">
-      ${diff ? renderDiff(state) : `${studio(state, report)}<div id="analysis">${renderAnalysis(state, report)}</div>`}
+    <main class="${standalone ? "comparison" : "workspace"}" data-view="${state.view}">
+      ${standalone ? renderAnalysis(state, report) : `${studio(state, report)}<div id="analysis">${renderAnalysis(state, report)}</div>`}
     </main>
-    <input id="picker" type="file" multiple hidden accept=".json,.jsonc,.toml">
+    <input id="picker" type="file" multiple hidden accept=".json,.jsonc,.toml,.yaml,.yml">
     ${footer(state.locale)}`;
 }
