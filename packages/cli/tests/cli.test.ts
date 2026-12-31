@@ -1,4 +1,4 @@
-import { CLIENT_FORMATS, RULE_CATALOG } from "@mcp-prism/core";
+import { CLIENT_FORMATS, MCP_TEMPLATES, parseYaml, RULE_CATALOG } from "@mcp-prism/core";
 import { describe, expect, it } from "vitest";
 import { CLI_VERSION } from "../src/index.js";
 import { clean, invalid, portable, run, workspace } from "./support.js";
@@ -28,6 +28,70 @@ describe("global commands and errors", () => {
       const result = await run(args, { cwd });
       expect(result).toMatchObject({ code: 1, stdout: "" });
       expect(result.stderr).toMatch(/^mcp-prism: .+/);
+    }
+  });
+});
+
+describe("templates and init", () => {
+  it.each(["en", "zh"])("lists localized template metadata in %s", async lang => {
+    const { code, stdout } = await run(["templates", "--format", "text", "--lang", lang]);
+    expect(code).toBe(0);
+    for (const t of MCP_TEMPLATES) {
+      for (const value of [t.id, lang === "zh" ? t.nameZh : t.name, lang === "zh" ? t.descriptionZh : t.description,
+        t.packageName, t.pinnedVersion, ...t.capabilities, ...t.requiredEnvVars]) expect(stdout).toContain(value);
+      for (const field of t.configurableFields ?? []) {
+        expect(stdout).toContain(field.key);
+        expect(stdout).toContain(field.defaultValue);
+      }
+    }
+  });
+
+  it("writes the complete bilingual JSON catalog", async () => {
+    const { cwd, read } = workspace();
+    expect(await run(["templates", "-fjson", "--out", "catalog.json"], { cwd })).toEqual({
+      code: 0, stdout: "", stderr: ""
+    });
+    expect(MCP_TEMPLATES).toHaveLength(8);
+    expect(JSON.parse(read("catalog.json"))).toEqual(MCP_TEMPLATES);
+  });
+
+  it("defaults to Claude Code and accepts mixed separators and custom paths", async () => {
+    const result = await run(["init", "filesystem,github,context7", "sqlite", "--dir", "./src",
+      "--db-path", "./data/test.db"]);
+    expect(result.code).toBe(0);
+    const servers = JSON.parse(result.stdout).mcpServers;
+    expect(Object.keys(servers).sort()).toEqual(["context7", "filesystem", "github", "sqlite"]);
+    expect(servers.filesystem.type).toBe("stdio");
+    expect(servers.filesystem.args).toContain("./src");
+    expect(servers.sqlite.args.slice(-2)).toEqual(["--db-path", "./data/test.db"]);
+    expect(servers.github.env.GITHUB_PERSONAL_ACCESS_TOKEN).toBe("${GITHUB_PERSONAL_ACCESS_TOKEN}");
+  });
+
+  it("generates all eight servers", async () => {
+    const result = await run(["init", "--all"]);
+    expect(result.code).toBe(0);
+    expect(Object.keys(JSON.parse(result.stdout).mcpServers).sort()).toEqual(MCP_TEMPLATES.map(t => t.serverName).sort());
+  });
+
+  it("writes Codex TOML and renders native Hermes and Windows Goose YAML", async () => {
+    const { cwd, read } = workspace();
+    const args = ["init", "memory", "--to"];
+    expect(await run([...args, "codex-cli", "--out", "sub/config.toml"], { cwd })).toMatchObject({ code: 0, stdout: "" });
+    expect(read("sub/config.toml")).toContain("[mcp_servers.memory]");
+    const hermes = await run([...args, "hermes"]);
+    expect(parseYaml(hermes.stdout).data).toMatchObject({ mcp_servers: { memory: { command: "npx" } } });
+    const goose = await run([...args, "goose", "--platform", "windows"]);
+    expect(parseYaml(goose.stdout).data).toMatchObject({
+      extensions: { memory: { cmd: "cmd", args: expect.arrayContaining(["/c", "npx"]) } }
+    });
+  });
+
+  it("rejects missing and unknown IDs before writing output", async () => {
+    for (const ids of [[], ["filesystem,unknown"], ["--all", "unknown"]]) {
+      const result = await run(["init", ...ids]);
+      expect(result).toMatchObject({ code: 1, stdout: "" });
+      for (const t of MCP_TEMPLATES) expect(result.stderr).toContain(t.id);
+      if (ids.length) expect(result.stderr).toContain("unknown");
     }
   });
 });
@@ -108,6 +172,9 @@ describe("conversion and merging", () => {
     const result = await run(["convert", "-", "--to", id], { stdin: clean });
     expect(result).toMatchObject({ code: 0, stderr: "" });
     if (syntax === "toml") expect(result.stdout).toContain("[mcp_servers.demo]");
+    else if (syntax === "yaml") expect(parseYaml(result.stdout).data).toMatchObject({
+      [rootKey]: { demo: { [id === "goose" ? "cmd" : "command"]: "node", args: ["demo.js"] } }
+    });
     else if (id === "opencode") expect(JSON.parse(result.stdout).mcp.demo).toEqual({
       type: "local", command: ["node", "demo.js"]
     });

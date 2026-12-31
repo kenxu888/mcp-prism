@@ -1,5 +1,5 @@
 import { parseArgs as parseNodeArgs } from "node:util";
-import { CLIENT_FORMATS, type Locale } from "@mcp-prism/core";
+import { CLIENT_FORMATS, getTemplate, MCP_TEMPLATES, type Locale } from "@mcp-prism/core";
 
 const options = {
   format: { type: "string", short: "f" },
@@ -15,6 +15,9 @@ const options = {
   out: { type: "string" },
   "no-color": { type: "boolean" },
   to: { type: "string" },
+  all: { type: "boolean" },
+  dir: { type: "string" },
+  "db-path": { type: "string" },
   redact: { type: "boolean" },
   "no-disabled": { type: "boolean" },
   "fail-on-conflict": { type: "boolean" },
@@ -35,6 +38,8 @@ const allowed = {
   merge: [...conversion, "fail-on-conflict"],
   graph: [...input, "format", "ignore"],
   diff: ["base", "head", "format", "platform", "ignore", "fail-on-regression", "out"],
+  templates: ["format", "out"],
+  init: ["all", "to", "platform", "dir", "db-path", "out"],
   rules: ["format"],
   ui: ["host", "port", "no-open"]
 } satisfies Record<string, readonly Option[]>;
@@ -75,7 +80,7 @@ export function parseArgs(argv: readonly string[]) {
   let locale: Locale = "en";
   for (const token of tokens) {
     if (token.kind === "positional") {
-      if (!token.value.trim()) throw new Error("Empty input path");
+      if (command !== "init" && !token.value.trim()) throw new Error("Empty input path");
       destination.push(token.value);
     } else if (token.kind === "option") {
       if (token.name === "lang" || token.name === "locale") {
@@ -129,6 +134,22 @@ export function parseArgs(argv: readonly string[]) {
         failOnRegression: !!values["fail-on-regression"]
       } as const;
     }
+    case "templates":
+      if (paths.length) throw new Error("templates does not accept paths");
+      return { command, locale, out: values.out, format: choice("format", format, ["text", "json"] as const) } as const;
+    case "init": {
+      const ids = list(paths);
+      const allIds = MCP_TEMPLATES.map(template => template.id);
+      const unknown = ids.find(id => !getTemplate(id));
+      if (unknown || (!values.all && !ids.length)) {
+        const reason = unknown ? "Unknown template: " + unknown : "init requires a template ID or --all";
+        throw new Error(reason + ". Valid templates: " + allIds.join(", "));
+      }
+      return {
+        ...common, command, templateIds: values.all ? allIds : ids,
+        to: choice("to", values.to ?? "claude-code", clients), dir: values.dir, dbPath: values["db-path"]
+      } as const;
+    }
     case "rules":
       if (paths.length) throw new Error("rules does not accept paths");
       return { command, locale, format: choice("format", format, ["text", "json"] as const) } as const;
@@ -167,6 +188,10 @@ export function help(locale: Locale): string {
     "  diff <base> <head>       " + (zh ? "比较配置" : "Compare configurations"),
     "  diff --base <paths> --head <paths>",
     "    -f, --format text|markdown|json  --ignore <ids>  --fail-on-regression",
+    "  templates [--format text|json]  " + (zh ? "列出官方安全模板" : "List official security templates"),
+    "  init <template...> | init --all  " + (zh ? "从模板生成配置（空格或逗号分隔）" : "Generate config from space- or comma-separated IDs"),
+    "    --to <client> (" + (zh ? "默认" : "default") + " claude-code)  --dir <path>  --db-path <path>",
+    "    --platform auto|windows|posix",
     "  rules                    -f, --format text|json",
     "  ui [paths...]            " + (zh ? "启动本地工作台" : "Start the local workbench"),
     "    --host <host>  --port <port>  --no-open",

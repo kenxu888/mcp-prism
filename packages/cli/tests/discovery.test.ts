@@ -24,12 +24,26 @@ it("finds every client's default path and preserves the client inferred by core"
   const { cwd, write } = workspace();
   const expected = CLIENT_FORMATS.map(({ id, defaultPath, rootKey, syntax }) => {
     const path = defaultPath.replace(/^~\//, "");
-    write(path, syntax === "toml" ? "[mcp_servers]" : JSON.stringify({ [rootKey]: {} }));
+    write(path, syntax === "toml" ? "[mcp_servers]" : syntax === "yaml" ? rootKey + ": {}" : JSON.stringify({ [rootKey]: {} }));
     return { path, format: id };
   });
   const { files } = normalizeMcpWorkspace(await discoverFiles([], { cwd }));
-  expect(files).toHaveLength(15);
+  expect(files).toHaveLength(24);
   expect(files.map(({ path, format }) => ({ path, format }))).toEqual(expect.arrayContaining(expected));
+});
+
+it("discovers client aliases and filters generic YAML by root mapping", async () => {
+  const { cwd, write } = workspace();
+  const aliases = [".lingma/mcp.json", "codebuddy_mcp.json", "lingma_mcp.json"];
+  for (const path of aliases) write(path, clean);
+  const dedicated = ["goose.yaml", "goose.yml", "hermes.yaml", "hermes.yml"];
+  for (const path of dedicated) write(path, "other: true");
+  write("config.yml", "extensions:\n  demo:\n    cmd: node");
+  write("broken/config.yaml", "mcp_servers:\n  invalid line");
+  write("ci/config.yaml", "jobs:\n  extensions: {}");
+  write("other/config.yml", "# mcp_servers: {}\nextensions: false");
+  const files = await discoverFiles([], { cwd });
+  expect(files.map(f => f.path)).toEqual([...aliases, ...dedicated, "config.yml", "broken/config.yaml"].sort());
 });
 
 it("only admits shared settings and TOML files with MCP keys at the root", async () => {

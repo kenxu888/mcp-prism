@@ -4,11 +4,15 @@ import { help, parseArgs } from "../src/args.js";
 
 describe("command line grammar", () => {
   it("accepts and lists every core format for both client flags in both locales", () => {
-    expect(CLIENT_FORMATS).toHaveLength(15);
+    expect(CLIENT_FORMATS).toHaveLength(24);
     const en = help("en");
     const zh = help("zh");
-    expect(en).toContain("Clients (15)");
-    expect(zh).toContain("客户端 (15)");
+    expect(en).toContain("Clients (24)");
+    expect(zh).toContain("客户端 (24)");
+    for (const text of [en, zh]) {
+      expect(text).toContain("templates");
+      expect(text).toContain("init <template...>");
+    }
     for (const { id } of CLIENT_FORMATS) {
       expect(parseArgs(["convert", "--client", id, "--to", id])).toMatchObject({ client: id, to: id });
       for (const text of [en, zh]) expect(text.split(/[,\s]+/)).toContain(id);

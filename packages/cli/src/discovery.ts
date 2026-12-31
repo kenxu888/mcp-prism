@@ -1,12 +1,15 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import { parseJsonc, parseToml, type ClientFormat, type McpFileInput } from "@mcp-prism/core";
+import { parseJsonc, parseToml, parseYaml, type ClientFormat, type McpFileInput } from "@mcp-prism/core";
 
 const names = new Set([
   "mcp.json", "mcp.jsonc", ".mcp.json", ".mcp.jsonc", "claude_desktop_config.json",
   "mcp_config.json", "cline_mcp_settings.json", "opencode.json", "opencode.jsonc",
-  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml", "config.toml", "settings.json", "settings.jsonc"
+  "cherry_studio_mcp.json", "mcp_config.toml", "codex.toml", "config.toml", "settings.json", "settings.jsonc",
+  "lingma_mcp.json", "codebuddy_mcp.json", "config.yaml", "config.yml",
+  "hermes.yaml", "hermes.yml", "goose.yaml", "goose.yml"
 ]);
+const yamlKeys = ["mcp_servers", "extensions"];
 const settingsKeys = ["mcpServers", "context_servers", "servers"];
 const skip = new Set([".git", "node_modules", "dist", "coverage"]);
 
@@ -14,11 +17,13 @@ function matchesConfig(name: string, content: string): boolean {
   if (name === "config.toml") {
     return content.includes("mcp_servers") && Object.hasOwn(parseToml(content).data, "mcp_servers");
   }
-  if (name !== "settings.json" && name !== "settings.jsonc") return true;
-  const { data, diagnostics, lineMap } = parseJsonc(content);
+  const yaml = name === "config.yaml" || name === "config.yml";
+  if (!yaml && name !== "settings.json" && name !== "settings.jsonc") return true;
+  const { data, diagnostics, lineMap } = yaml ? parseYaml(content) : parseJsonc(content);
+  const keys = yaml ? yamlKeys : settingsKeys;
   // A syntax error can leave only the root key's location available for auditing.
-  if (diagnostics.some(d => d.severity === "error")) return settingsKeys.some(key => lineMap.has(key));
-  return settingsKeys.some(key => {
+  if (diagnostics.some(d => d.severity === "error")) return keys.some(key => lineMap.has(key));
+  return keys.some(key => {
     const value = data[key];
     return typeof value === "object" && value !== null && !Array.isArray(value);
   });
