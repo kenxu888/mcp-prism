@@ -1,15 +1,15 @@
 import {
-  analyzeMcp, convertMcpWorkspace, diffMcpConfigs, formatAuditJson, formatAuditMarkdown, formatAuditText,
-  formatDiffMarkdown, formatDiffText, formatTopologyMermaid, normalizeMcpWorkspace, RULE_CATALOG,
-  type AuditSummary, type Locale, type Severity
+  analyzeMcp, buildFromTemplates, convertMcpWorkspace, diffMcpConfigs, formatAuditJson, formatAuditMarkdown, formatAuditText,
+  formatDiffMarkdown, formatDiffText, formatTopologyMermaid, MCP_TEMPLATES, normalizeMcpWorkspace, RULE_CATALOG,
+  type AuditSummary, type ConversionResult, type Locale, type Severity
 } from "@mcp-prism/core";
 import { help, parseArgs } from "./args.js";
 import { discoverFiles } from "./discovery.js";
-import { createIO, type CliIO } from "./io.js";
+import { createIO, type CliIO, type RuntimeIO } from "./io.js";
 import { runUi } from "./ui.js";
 
 export type { CliIO } from "./io.js";
-export const CLI_VERSION = "0.2.0";
+export const CLI_VERSION = "0.3.0";
 
 function json(value: unknown): string {
   return JSON.stringify(value, null, 2) + "\n";
@@ -21,6 +21,32 @@ function rules(locale: Locale): string {
     rule.ruleId + " [" + rule.severity + "] " + (zh ? rule.titleZh : rule.title) + "\n  " +
     (zh ? rule.recommendationZh : rule.recommendation)
   ).join("\n") + "\n";
+}
+
+function templates(locale: Locale): string {
+  const zh = locale === "zh";
+  return MCP_TEMPLATES.map(t => {
+    const fields = t.configurableFields?.map(f =>
+      f.key + " (" + (zh ? f.labelZh : f.label) + ") = " + f.defaultValue
+    );
+    const pin = t.id === "fetch" || t.id === "sqlite" ? "==" : "@";
+    return [
+      t.id + "  " + (zh ? t.nameZh : t.name),
+      zh ? t.descriptionZh : t.description,
+      t.packageName + pin + t.pinnedVersion,
+      (zh ? "能力  " : "Capabilities  ") + t.capabilities.join(", "),
+      (zh ? "必需环境变量  " : "Required environment variables  ") + (t.requiredEnvVars.join(", ") || "-"),
+      (zh ? "可配置字段  " : "Configurable fields  ") + (fields?.join(", ") || "-")
+    ].join("\n  ");
+  }).join("\n\n") + "\n";
+}
+
+function writeConversion(io: RuntimeIO, result: ConversionResult, args: { locale: Locale; out?: string }) {
+  for (const note of result.notes) {
+    const server = note.server ? " " + note.server : "";
+    io.stderr("[" + note.severity + "]" + server + " " + (args.locale === "zh" ? note.messageZh : note.message) + "\n");
+  }
+  return io.output(result.output, args.out);
 }
 
 // The display filter can hide findings that still count towards the exit policy.
@@ -41,6 +67,16 @@ export async function runCli(argv: readonly string[], overrides: CliIO = {}): Pr
       case "version":
         io.stdout(CLI_VERSION + "\n");
         return 0;
+      case "templates":
+        await io.output(args.format === "json" ? json(MCP_TEMPLATES) : templates(args.locale), args.out);
+        return 0;
+      case "init": {
+        const result = buildFromTemplates(args.templateIds, args.to, {
+          platform: args.platform, redactSecrets: true, allowedDir: args.dir, dbPath: args.dbPath
+        });
+        await writeConversion(io, result, args);
+        return 0;
+      }
       case "rules":
         io.stdout(args.format === "json" ? json(RULE_CATALOG) : rules(args.locale));
         return 0;
@@ -89,11 +125,7 @@ export async function runCli(argv: readonly string[], overrides: CliIO = {}): Pr
     const result = convertMcpWorkspace(workspace, args.to, {
       platform: args.platform, includeDisabled: args.includeDisabled, redactSecrets: args.redactSecrets
     });
-    for (const note of result.notes) {
-      const server = note.server ? " " + note.server : "";
-      io.stderr("[" + note.severity + "]" + server + " " + (args.locale === "zh" ? note.messageZh : note.message) + "\n");
-    }
-    await io.output(result.output, args.out);
+    await writeConversion(io, result, args);
     return args.failOnConflict && workspace.serverConflicts.length ? 2 : 0;
   } catch (error) {
     io.stderr("mcp-prism: " + (error instanceof Error ? error.message : String(error)) + "\n");

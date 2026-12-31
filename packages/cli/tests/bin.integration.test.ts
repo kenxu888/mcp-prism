@@ -31,7 +31,7 @@ function invoke(args: string[], input = "") {
 }
 
 it("runs the compiled entry point with early version and help flags", () => {
-  expect(CLI_VERSION).toBe("0.2.0");
+  expect(CLI_VERSION).toBe("0.3.0");
   expect(invoke(["convert", "--version"])).toEqual({ status: 0, stdout: CLI_VERSION + "\n", stderr: "" });
   expect(invoke(["ui", "--port", "--help"]).stdout).toContain("mcp-prism");
 });
